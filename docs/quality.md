@@ -45,7 +45,7 @@ cat "$run/replay/comparison.json"
 
 ## 接入自己的代码
 
-1. 从本分支的 apps/skills/core 选择 business-verification、verification-explore、java-reproduce、verification-review 和 tla。宿主可直接加载 SKILL.md，也可将这些目录复制到支持的技能目录。确保它使用本分支的 CLI。运行 `node bin/pdd-kit.mjs tool quality --help` 核对入口。
+1. 按[安装 SOP](quality-install.md) 安装统一入口 `$pdd-quality`，让它按需加载各阶段指南。下文中的 `node bin/pdd-kit.mjs tool quality` 从工具仓库执行。在被测项目中请替换为 `"$HOME/.agents/skills/pdd-quality/quality"`，使用这个启动器时省略 --jar。
 2. 选择一个对外可观察的风险场景。在相关源码旁运行 `node bin/pdd-kit.mjs tool quality init Editor.model`。先让独立上下文只读需求，完成 intent.md 和规格。另一个上下文根据真实实现提取动作。无法隔离时在评审中说明。模型和规格分别冻结后再关联。
 3. 参考示例将实现、规格和 MC 模块存放在同一目录。配置只指定一条性质。固定配置放顶层，探索配置放 probes/，单独执行。命令行显式决定策略。模型来源、场景版本、跨仓库依赖和运营豁免写入评审记录。
 4. 使用 check。可复用演示下载的 --jar。省略时走内置工具安装流程，从源码运行安装器需要先完成原生构建。限制每次运行的 --timeout，默认 120000 毫秒。记录模型常量和搜索边界。即使模型通过，也要运行固定实现测试。

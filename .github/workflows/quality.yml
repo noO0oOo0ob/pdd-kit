@@ -8,6 +8,8 @@ on:
       - 'packages/core/test/quality*.test.ts'
       - 'examples/quality/**'
       - 'scripts/quality-demo.ts'
+      - 'scripts/quality-skill.ts'
+      - 'apps/skills/core/pdd-quality/**'
       - '.github/workflows/quality.yml'
   workflow_dispatch:
 permissions:
@@ -26,4 +28,16 @@ jobs:
           package-manager-cache: false
       - run: javac -version
       - run: npm ci --ignore-scripts --no-audit
-      - run: node scripts/quality-demo.ts
+      - name: Validate standalone skill in an isolated home
+        run: |
+          export HOME="$(mktemp -d)"
+          node scripts/quality-skill.ts install
+          q="$HOME/.agents/skills/pdd-quality/quality"
+          "$q" --help
+          (cd "$HOME" && "$q" init Sample.model)
+          test -f "$HOME/Sample.model/intent.md"
+          node scripts/quality-skill.ts uninstall
+          test ! -L "$HOME/.agents/skills/pdd-quality"
+          mkdir "$HOME/.agents/skills/pdd-quality"
+          if node scripts/quality-skill.ts uninstall; then exit 1; fi
+          test -d "$HOME/.agents/skills/pdd-quality"

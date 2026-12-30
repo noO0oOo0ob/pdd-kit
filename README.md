@@ -1,6 +1,6 @@
 ## AI 代码质量验证
 
-[独立验证与 Java 回放指南](docs/quality.md) · [文本编辑器示例](examples/quality/Editor.model/intent.md)
+**[安装并使用 $pdd-quality](docs/quality-install.md)** · [独立验证与 Java 回放指南](docs/quality.md) · [文本编辑器示例](examples/quality/Editor.model/intent.md)
 
 在本分支根目录使用 Node 24 和 JDK 17，执行以下命令可复现一次模型发现、双版本 JUnit 验证和固定回归。
 
