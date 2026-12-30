@@ -1,3 +1,16 @@
+## AI 代码质量验证
+
+[独立验证与 Java 回放指南](docs/quality.md) · [文本编辑器示例](examples/quality/Editor.model/intent.md)
+
+在本分支根目录使用 Node 24 和 JDK 17，执行以下命令可复现一次模型发现、双版本 JUnit 验证和固定回归。
+
+```sh
+npm ci --ignore-scripts --no-audit
+node scripts/quality-demo.ts
+```
+
+使用 `node bin/pdd-kit.mjs tool quality --help` 查看本分支的命令。以下保留原有项目说明。
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/hero-dark.png" />
