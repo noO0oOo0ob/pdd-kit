@@ -16,3 +16,6 @@ Bound folder handles keep reads and edits relative to the selected directory.
 - [`containedRemove`](contained-remove.md)
 - [`containedReplace`](contained-replace.md)
 - [`containedWriteNew`](contained-write-new.md)
+- [`containedBundleLink`](contained-bundle-link.md)
+- [`containedLauncher`](contained-launcher.md)
+- [`containedNewFolder`](contained-new-folder.md)
