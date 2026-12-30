@@ -13,7 +13,7 @@ import { programOnPath } from "../path-program.ts";
 import { UsageError, type ToolHelp } from "../tool-help.ts";
 import type { BackendGate, BackendTool, GateResult } from "../types.ts";
 import { justifiedLine } from "../../trust/ledger.ts";
-import { trustGateTool, trustTool } from "../trust-kit/tools.ts";
+import { fileWords, trustGateTool, trustTool } from "../trust-kit/tools.ts";
 import { accessorProblemsIn, plainDataAssumption } from "./accessors.ts";
 import { closureProblems } from "./closures.ts";
 import { defaultProblems } from "./defaults.ts";
@@ -27,6 +27,7 @@ import { hasProveCorrect } from "./prove-correct-rules.ts";
 import { tsMarkers } from "./markers.ts";
 import { lakePackage, type GateAudit } from "./trust.ts";
 import { gateReportAudit, gateReportShown } from "./gate-report-rules.ts";
+import { unitInputs } from "./unit.ts";
 import { fromRelative } from "../../path-rules.ts";
 import { inFingerprint, worktreeState } from "../../progress/receipts.ts";
 import { printedPath, printedTail } from "../../workflows/lib/printed-path.ts";
@@ -280,7 +281,7 @@ const trustHelp: ToolHelp = {
 };
 
 /** The trust gate as `pdd-kit tool lemmascript trust` runs it, without `--report`. */
-const trustAlone = trustTool("lemmascript", trustHelp);
+const trustAlone = trustTool("lemmascript", trustHelp, async (args, root) => (await import("./read-files.ts")).lemmascriptReads(trustFiles(args).map(file => resolve(file)), root));
 
 /**
  * `pdd-kit tool lemmascript trust`: the trust gate. With `--report`, the gate runs on the other words exactly as without
@@ -292,7 +293,7 @@ const trust: BackendGate = {
   run: async (args, signal, context) => {
     if (!args.includes("--report")) return trustAlone.run(args, signal, context);
     const words = args.filter(word => word !== "--report");
-    const names = fileWords(words);
+    const names = trustFiles(words);
     // The project as it is before the gate reads any of it, which the report must find it still to be.
     const cwd = process.cwd();
     const root = await projectRoot(cwd, signal);
@@ -300,31 +301,13 @@ const trust: BackendGate = {
     const before = await snapshot(root, files, signal);
     const result = await trustAlone.run(words, signal, context) as GateResult & { audits?: Map<string, GateAudit> };
     const audits = result.audits ?? new Map<string, GateAudit>();
-    return { text: result.text, exitCode: result.exitCode, after: async signal => gateReport(names, files, root, before, audits, signal) };
+    return { text: result.text, exitCode: result.exitCode, ...result.read === undefined ? {} : { read: result.read }, after: async signal => gateReport(names, files, root, before, audits, signal) };
   },
 };
 
 /** The files a call of the trust gate names: its words but its options and their values. */
-function fileWords(words: readonly string[]): string[] {
-  const valued = new Set(["--audit", "--root"]);
-  return words.filter((word, at) => !word.startsWith("--") && !valued.has(words[at - 1] ?? ""));
-}
-
-/**
- * The files of the unit `files` make that the report reads and Lean's audit reads the build of, whether or not each is
- * there: each file, the code file beside a SPOT file, as the report adds it, and the `.types`, `.def`, `.spec` and
- * `.proof` Lean files of each, named as lsc names them.
- */
-async function unitInputs(files: readonly string[]): Promise<string[]> {
-  const sources = [...new Set(files.flatMap(file => {
-    const code = file.replace(/\.test(\.[cm]?[jt]sx?)$/, "$1");
-    return code === file ? [file] : [file, code];
-  }))];
-  const lean = await Promise.all(sources.map(async file => {
-    const base = leanBase(file, await read(file) ?? "");
-    return (["types", "def", "spec", "proof"] as const).map(part => leanFile(base, part));
-  }));
-  return [...new Set([...sources, ...lean.flat()])];
+function trustFiles(words: readonly string[]): string[] {
+  return fileWords(words, ["--audit", "--root"]);
 }
 
 /**
@@ -336,7 +319,7 @@ async function unitInputs(files: readonly string[]): Promise<string[]> {
  */
 async function snapshot(root: string, files: readonly string[], signal: AbortSignal): Promise<{ text: string; inputs: string[] }> {
   const tree = await worktreeState(root, signal);
-  const inputs = await unitInputs(files);
+  const inputs = await unitInputs(files, read);
   if (tree === undefined) return { text: "", inputs };
   const stats = await Promise.all(inputs.map(path => lstat(path, { bigint: true }).then(stat => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`, () => "not there")));
   return { text: [tree, ...inputs.map((path, at) => `${path}\0${stats[at]}`)].join("\n"), inputs };

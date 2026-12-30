@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.0.20] - 2026-12-26
+
+### Fixed
+
+- The `tla` skill says to bound a counter in the action's guard, not with a `CONSTRAINT`, when you check liveness, because a false liveness property can hold under a constraint.
+  ([#809](https://github.com/githubnext/pdd-kit/issues/809))
+
+## [0.0.19] - 2026-12-26
+
+### Fixed
+
+- The `lemmascript-typescript` skill tells your agent to import a package's function by its name before it states a contract for it. It used to suggest a dotted contract such as `//@ extern fs.readFileSync`, which the trust gate refuses.
+  ([#806](https://github.com/githubnext/pdd-kit/pull/806))
+
 ## [0.0.18] - 2026-12-22
 
 ### Changed

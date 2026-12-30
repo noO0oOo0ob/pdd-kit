@@ -3,7 +3,7 @@ import "./support/setup.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,7 @@ import { pinnedToolHome, ToolInstallStop } from "../src/backends/install.ts";
 import { checkCommand, proveCommand } from "../src/backends/knowledge.ts";
 import { missingSkills, registryProblems } from "../src/backends/registry-rules.ts";
 import { registry } from "../src/backends/registry.ts";
-import { readTlcConfig, tlcConfig, tlcConfigGaps, tlcConfigGapsAwk, tlcModelProblems, type TlcModel } from "../src/backends/tla/config.ts";
+import { checksOnlyAssumptions, readTlcConfig, tlcConfig, tlcConfigGaps, tlcConfigGapsAwk, tlcModelProblems, type TlcModel } from "../src/backends/tla/config.ts";
 import { tla, tlaLayout } from "../src/backends/tla/index.ts";
 import { describeTlcOutcome, parseTlcOutput, type TlcOutcome } from "../src/backends/tla/output.ts";
 import { apalacheBinary, apalachePin, apalacheTool, javaRelease, javaRuntimePin, tlaJar, tlaToolsPin, tlaToolsTool } from "../src/backends/tla/pins.ts";
@@ -104,6 +104,12 @@ test("TLC's output reads as pass only when it explored every state: a counterexa
     assert.equal(initial.violation, "invariant NeverInc is violated by an initial state");
     assert.deepEqual(initial.steps, [{ index: 1, action: "Initial predicate", variables: { x: "0" } }]);
 
+    // TLC words a property the initial state violates, such as the Init of a specification it should refine, the same way.
+    const property = parseTlcOutput((await output("initial-state")).replace("Invariant NeverInc", "Property Init"), { exitCode: 13 });
+    assert.ok(property.kind === "counterexample", describeTlcOutcome(property));
+    assert.equal(property.violation, "property Init is violated by an initial state");
+    assert.deepEqual(property.steps, initial.steps);
+
     const deadlock = parseTlcOutput(await output("deadlock"));
     assert.ok(deadlock.kind === "counterexample");
     assert.equal(deadlock.violation, "a deadlock is reached");
@@ -189,6 +195,21 @@ test("a TLC configuration states every decision: constants, behavior, constraint
     assert.deepEqual(readTlcConfig("INVARIANT Safe \\* PROPERTY Hidden\n").properties, []);
 });
 
+test("every line of a configuration's fairness is a comment, so none of it is read as configuration", () => {
+    const model: TlcModel = { specification: "Spec", properties: ["Live"], checkDeadlock: true, fairness: "/\\ WF_vars(Send)\n/\\ SF_vars(Receive)\r\n\rCHECK_DEADLOCK FALSE\n" };
+    const text = tlcConfig(model);
+    assert.equal(text, [
+        "\\* Fairness the temporal properties rest on: /\\ WF_vars(Send)",
+        "\\* /\\ SF_vars(Receive)",
+        "\\*",
+        "\\* CHECK_DEADLOCK FALSE",
+        "SPECIFICATION Spec",
+        "PROPERTIES", "    Live",
+        "CHECK_DEADLOCK TRUE", "",
+    ].join("\n"));
+    assert.deepEqual(readTlcConfig(text), readTlcConfig(tlcConfig({ ...model, fairness: "none" })));
+});
+
 test("a TLC configuration names each formula as an operator of the module, as TLC's configuration reads only names", () => {
     assert.deepEqual(tlcModelProblems({ init: "Init", next: "Next", invariants: ["Safe", "x > 0"], symmetry: "Permutations(Procs)", checkDeadlock: true }), [
         "symmetry takes the name of an operator the module defines, not \"Permutations(Procs)\": TLC's configuration reads names only, so define the formula in the module (Perms == Permutations(Procs)) and name it here",
@@ -208,6 +229,11 @@ const configReadings: readonly [string, string][] = [
     ["deadlock checked by default", "INIT Init\nNEXT Next\n"],
     ["deadlock checked, stated", "INIT Init\r\nNEXT Next\r\nCHECK_DEADLOCK TRUE\r\n"],
     ["a property commented out beside symmetry", "SPECIFICATION Spec\nSYMMETRY Perms\nINVARIANT Safe\n\\* PROPERTY Live\nCHECK_DEADLOCK FALSE\n"],
+    ["no behavior and no check", "CONSTANT N = 2\nCHECK_DEADLOCK TRUE\n"],
+    ["a behavior and a check only inside comments and a string", "\\* INIT Init\n(* INVARIANT Safe *)\nCONSTANT Name = \"SPECIFICATION Spec\"\n"],
+    ["an invariant and no behavior", "INVARIANT Safe\n"],
+    ["a property and no behavior", "PROPERTIES\n    Live\n"],
+    ["NEXT alone", "NEXT Next\n"],
 ];
 
 test("a configuration reads as TLC reads it, token by token: comments hide what they hold, and a line break means nothing", () => {
@@ -223,6 +249,15 @@ test("a configuration reads as TLC reads it, token by token: comments hide what 
         ["deadlock checked by default", []],
         ["deadlock checked, stated", []],
         ["a property commented out beside symmetry", []],
+        ["no behavior and no check", []],
+        ["a behavior and a check only inside comments and a string", []],
+        ["an invariant and no behavior", []],
+        ["a property and no behavior", []],
+        ["NEXT alone", []],
+    ]);
+    assert.deepEqual(configReadings.filter(([, text]) => checksOnlyAssumptions(text)).map(([name]) => name), [
+        "no behavior and no check",
+        "a behavior and a check only inside comments and a string",
     ]);
     assert.deepEqual(readTlcConfig("INIT Init NEXT Next INVARIANTS Safe TypeOK PROPERTY Live SYMMETRY Perms CHECK_DEADLOCK FALSE"), { constraints: [], symmetry: "Perms", invariants: ["Safe", "TypeOK"], properties: ["Live"], checkDeadlock: false });
 });
@@ -235,7 +270,7 @@ test("the prove command's awk reads every configuration the way readTlcConfig do
         await writeFile(file, text);
         const awk = spawnSync("awk", [tlcConfigGapsAwk, file], { encoding: "utf8" });
         assert.equal(awk.status, 0, awk.stderr);
-        assert.deepEqual(awk.stdout.split("\n").filter(Boolean), tlcConfigGaps(readTlcConfig(text)), name);
+        assert.deepEqual(awk.stdout.split("\n").filter(Boolean), [...tlcConfigGaps(readTlcConfig(text)), ...checksOnlyAssumptions(text) ? ["only-assumptions"] : []], name);
     }
 });
 
@@ -248,7 +283,7 @@ test("the check and prove commands run TLC from the pinned jar on every configur
         assert.ok(script.includes("tlc2.TLC -workers auto -cleanup"));
         assert.ok(script.includes("TLC checked nothing"), "a folder with no configuration fails");
     }
-    for (const refusal of ["UNCHECKED: TLC didn't finish exploring", "states left on its queue", "under SYMMETRY", "names no invariant and no property"]) {
+    for (const refusal of ["UNCHECKED: TLC didn't finish exploring", "states left on its queue", "under SYMMETRY", "under a CONSTRAINT or ACTION_CONSTRAINT", "names no invariant and no property", "TLC found no state"]) {
         assert.ok(prove.includes(refusal), refusal);
         assert.ok(!check.includes(refusal), refusal);
     }
@@ -447,7 +482,7 @@ test("runTlc gives each TLC run, even two side by side, an empty java.io.tmpdir 
     assert.deepEqual(folders.filter(folder => existsSync(folder)), [], "and each is gone after its run");
 });
 
-const counter = "---- MODULE Counter ----\nEXTENDS Naturals, TLC\nCONSTANT Max\nVARIABLE x\nInit == x = 0\nNext == x < Max /\\ x' = x + 1\nSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\nBounded == x <= Max\nSmall == x < 2\nReaches == <>(x = Max)\n====\n";
+const counter = "---- MODULE Counter ----\nEXTENDS Naturals, TLC\nCONSTANT Max\nVARIABLE x\nInit == x = 0\nNext == x < Max /\\ x' = x + 1\nSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\nBounded == x <= Max\nSmall == x < 2\nStartsAtOne == x = 1\nReaches == <>(x = Max)\n====\n";
 
 test("real TLC: a tiny spec passes, a violated invariant gives its trace, and a simulation or a depth bound is unchecked", { timeout: 900_000 }, async t => {
     const tools = await realTlaTools(t);
@@ -459,6 +494,8 @@ test("real TLC: a tiny spec passes, a violated invariant gives its trace, and a 
         pass: { specification: "Spec", constants: { Max: "3" }, invariants: ["Bounded"], properties: ["Reaches"], checkDeadlock: false, fairness: "WF_x(Next)" },
         violated: { specification: "Spec", constants: { Max: "3" }, invariants: ["Small"], checkDeadlock: false, fairness: "none" },
         safety: { specification: "Spec", constants: { Max: "3" }, invariants: ["Bounded"], checkDeadlock: false, fairness: "none" },
+        initial: { specification: "Spec", constants: { Max: "3" }, properties: ["StartsAtOne"], checkDeadlock: false, fairness: "none" },
+        fairness: { specification: "Spec", constants: { Max: "3" }, properties: ["Reaches"], checkDeadlock: false, fairness: "/\\ WF_x(Next)\n\n/\\ nothing else" },
     } satisfies Record<string, TlcModel>;
     for (const [name, model] of Object.entries(configs)) await writeFile(join(dir, `${name}.cfg`), tlcConfig(model));
     const jar = tlaJar(tools);
@@ -471,6 +508,11 @@ test("real TLC: a tiny spec passes, a violated invariant gives its trace, and a 
     assert.ok(violated.kind === "counterexample", JSON.stringify(violated));
     assert.equal(violated.violation, "invariant Small is violated");
     assert.deepEqual(violated.steps.map(step => step.variables.x), ["0", "1", "2"]);
+    const initial = await run("initial.cfg");
+    assert.ok(initial.kind === "counterexample", JSON.stringify(initial));
+    assert.equal(initial.violation, "property StartsAtOne is violated by an initial state");
+    assert.deepEqual(initial.steps.map(step => step.variables.x), ["0"]);
+    assert.equal(kind(await run("fairness.cfg")), "pass", "TLC reads a fairness of several lines as a comment");
     assert.equal(kind(await run("pass.cfg", ["-simulate", "num=5", "-depth", "3"])), "unchecked");
     assert.equal(kind(await run("safety.cfg", ["-dfid", "2"])), "unchecked");
     assert.equal(kind(await run("pass.cfg", ["-dfid", "2"])), "error", "TLC refuses to check liveness in a depth-bounded search, and that is no pass either");
@@ -498,6 +540,17 @@ test("real TLC: pdd-kit tool tla tlc exits 0 only on a pass, and 1 on a violated
     const pass = await tlc("pass.cfg");
     assert.equal(pass.code, 0, pass.text);
     assert.match(pass.text, /^PASS: /);
+    // For its receipt, the run's files are those TLC parsed, none of its jar's, whatever the caller's locale.
+    await mkdir(join(dir, "\u00e9"));
+    await writeFile(join(dir, "\u00e9", "Base.tla"), "---- MODULE Base ----\nEXTENDS Naturals\nLimit == 1\n====\n");
+    await writeFile(join(dir, "\u00e9", "Main.tla"), "---- MODULE Main ----\nEXTENDS Base\nVARIABLE x\nInit == x = 0\nNext == x < Limit /\\ x' = x + 1\nSmall == x <= Limit\n====\n");
+    await writeFile(join(dir, "\u00e9", "Main.cfg"), "INIT Init\nNEXT Next\nINVARIANT Small\nCHECK_DEADLOCK FALSE\n");
+    const main = join(await realpath(dir), "\u00e9", "Main.tla");
+    const run = await tlaTools.tlc.run([main], signal());
+    assert.equal(run.exitCode, 0, run.text);
+    const { read, sought } = await run.read!(dir, signal());
+    assert.deepEqual([...new Set(read)].sort(), ["Base.tla", "Main.cfg", "Main.tla"].map(name => join(dirname(main), name)));
+    assert.ok(sought.includes(join(dirname(main), "Naturals.tla")), "TLC reads a standard module from beside the spec when one is there");
     const violated = await tlc("violated.cfg");
     assert.equal(violated.code, 1, violated.text);
     assert.match(violated.text, /^COUNTEREXAMPLE: invariant Small is violated/);
@@ -510,6 +563,36 @@ test("real TLC: pdd-kit tool tla tlc exits 0 only on a pass, and 1 on a violated
     const out: string[] = [];
     const broken = await runTool("tla", "tlc", [join(dir, "Broken.tla")], { out: text => void out.push(text), err: text => void out.push(text) }, signal(), registry);
     assert.equal(broken, 125, out.join(""));
+});
+
+test("real TLC: --config takes a configuration in any folder, names with spaces included, and TLC reads that one, not the one beside the spec", { timeout: 900_000 }, async t => {
+    const tools = await realTlaTools(t);
+    if (tools === undefined) return;
+    const dir = await realpath(temporary("pdd-kit-tlc-config-"));
+    const saved = process.env.PDD_KIT_TOOLS_HOME;
+    process.env.PDD_KIT_TOOLS_HOME = tools;
+    t.after(async () => {
+        if (saved === undefined) delete process.env.PDD_KIT_TOOLS_HOME;
+        else process.env.PDD_KIT_TOOLS_HOME = saved;
+        await rm(dir, { recursive: true, force: true });
+    });
+    const config = (invariant: string) => tlcConfig({ specification: "Spec", constants: { Max: "3" }, invariants: [invariant], checkDeadlock: false, fairness: "none" });
+    const spec = join(dir, "my model", "Counter.tla");
+    // The one beside the spec fails on Small, so only a run that read the named one passes, and the reverse.
+    for (const [file, invariant] of [["my model/Counter.cfg", "Small"], ["my model/In side.cfg", "Bounded"], ["my model/below/Below.cfg", "Bounded"], ["other place/My Pass.cfg", "Bounded"], ["other place/Fails.cfg", "Small"]] as const) {
+        await mkdir(dirname(join(dir, file)), { recursive: true });
+        await writeFile(join(dir, file), config(invariant));
+    }
+    await writeFile(spec, counter);
+    const exits = async (...file: string[]) => (await tlaTools.tlc.run([spec, ...file.length ? ["--config", join(dir, ...file)] : []], signal()));
+    assert.match((await exits()).text, /^COUNTEREXAMPLE: invariant Small is violated/);
+    for (const file of [["my model", "In side.cfg"], ["my model", "below", "Below.cfg"], ["other place", "My Pass.cfg"]]) {
+        const run = await exits(...file);
+        assert.match(run.text, /^PASS: /, file.join("/"));
+        assert.equal(run.exitCode, 0);
+        assert.deepEqual([...new Set((await run.read!(dir, signal())).read)].sort(), [join(dir, ...file), spec].sort());
+    }
+    assert.match((await exits("other place", "Fails.cfg")).text, /^COUNTEREXAMPLE: invariant Small is violated/);
 });
 
 test("real TLC: the prove command fails on a run that stopped with states left on its queue, which check and TLC's exit code both pass", { timeout: 900_000 }, async t => {
@@ -573,6 +656,60 @@ test("real TLC: the prove command reads the configuration as TLC does, so a comm
     assert.match(symmetric.stdout, /Model checking completed\. No error has been found\./);
 });
 
+test("real TLC: a model with no state is unchecked, though TLC completes and its invariant would be violated in any run", { timeout: 900_000 }, async t => {
+    const tools = await realTlaTools(t);
+    if (tools === undefined) return;
+    const project = temporary("pdd-kit-tla-project-");
+    t.after(() => rm(project, { recursive: true, force: true }));
+    const folder = join(project, "verified", "tla", "NoState");
+    await mkdir(folder, { recursive: true });
+    const invariant = "INIT Init\nNEXT Next\nINVARIANT Small\n";
+    const models = {
+        Contradiction: ["x = 0 /\\ x > 1", invariant],
+        EmptyConstant: ["x \\in Start", invariant],
+        Constrained: ["x = 0", `${invariant}CONSTRAINT Large\n`],
+        Liveness: ["x = 0 /\\ x > 1", "SPECIFICATION Spec\nPROPERTY Reaches\n"],
+    } as const;
+    for (const [module, [init, config]] of Object.entries(models)) {
+        await writeFile(join(folder, `${module}.tla`), `---- MODULE ${module} ----\nEXTENDS Naturals\nCONSTANT Start\nVARIABLE x\nInit == ${init}\nNext == x' = x + 1\nSpec == Init /\\ [][Next]_x\nSmall == x < 1\nLarge == x > 5\nReaches == <>(x = 5)\n====\n`);
+        await writeFile(join(folder, `${module}.cfg`), `CONSTANT Start = {}\n${config}`);
+    }
+    const proved = prove(project, tools, "No state");
+    assert.equal(proved.status, 1, proved.stdout + proved.stderr);
+    assert.equal(proved.stdout.match(/Model checking completed\. No error has been found\./g)?.length, 4, "TLC completed each run and found nothing");
+    for (const [module, [, config]] of Object.entries(models)) {
+        assert.match(proved.stderr, new RegExp(`UNCHECKED: TLC found no state for verified/tla/NoState/${module}\\.tla`));
+        const run = await runTlc(`${module}.tla`, { cwd: folder, signal: signal(), jar: tlaJar(tools), config: `${module}.cfg` });
+        assert.match(describeTlcOutcome(parseTlcOutput(run.output, { exitCode: run.exitCode, config })), /^UNCHECKED, never proven:\n {2}- TLC found no state/, module);
+    }
+});
+
+test("real TLC: a module that checks only its assumptions passes with no state, a false one is an error, and a configuration that also names a check is unchecked", { timeout: 900_000 }, async t => {
+    const tools = await realTlaTools(t);
+    if (tools === undefined) return;
+    const cases = {
+        Holds: ["ASSUME 1 + 1 = 2", "\\* INIT Init\n", 0, /^PASS: TLC checked the module's assumptions/],
+        False: ["ASSUME 1 + 1 = 3", "", 1, /^ERROR: TLC couldn't check this: Assumption .* is false\./],
+        Invariant: ["ASSUME 1 + 1 = 2\nSum == 1 + 1 = 2", "INVARIANT Sum\n", 1, /^UNCHECKED, never proven:\n {2}- TLC found no state/],
+        Property: ["ASSUME 1 + 1 = 2\nSum == 1 + 1 = 2", "PROPERTY Sum\n", 1, /^UNCHECKED, never proven:\n {2}- TLC found no state/],
+    } as const;
+    for (const [module, [body, config, status, says]] of Object.entries(cases)) {
+        const project = temporary("pdd-kit-tla-project-");
+        t.after(() => rm(project, { recursive: true, force: true }));
+        const folder = join(project, "verified", "tla", module);
+        await mkdir(folder, { recursive: true });
+        await writeFile(join(folder, `${module}.tla`), `---- MODULE ${module} ----\nEXTENDS Naturals\n${body}\n====\n`);
+        await writeFile(join(folder, `${module}.cfg`), config);
+        for (const command of [tla.commands.prove(unit({ name: module })), tla.ci.steps[0]!.run]) {
+            const ran: ReturnType<typeof prove> = spawnSync(command.argv[0]!, command.argv.slice(1), { cwd: project, encoding: "utf8", env: { ...process.env, PDD_KIT_TOOLS_HOME: tools }, timeout: 600_000 });
+            assert.equal(ran.status, status, `${module}: ${ran.stdout}${ran.stderr}`);
+            assert.equal(ran.stderr.includes("UNCHECKED: TLC found no state"), module === "Invariant" || module === "Property", ran.stderr);
+        }
+        const run = await runTlc(`${module}.tla`, { cwd: folder, signal: signal(), jar: tlaJar(tools), config: `${module}.cfg` });
+        assert.match(describeTlcOutcome(parseTlcOutput(run.output, { exitCode: run.exitCode, config })), says, module);
+    }
+});
+
 test("real TLC: the tlc tool reads liveness under symmetry and a check of nothing from the configuration and TLC's options, not from TLC's warnings", { timeout: 900_000 }, async t => {
     const tools = await realTlaTools(t);
     if (tools === undefined) return;
@@ -601,6 +738,50 @@ test("real TLC: the tlc tool reads liveness under symmetry and a check of nothin
     assert.match(await tlc("deadlock.cfg", ["-deadlock"]), /^UNCHECKED, never proven:\n {2}- the configuration names no invariant and no property and deadlock checking is off/);
 
     assert.match(await tlc("named.cfg"), /^PASS: TLC explored all \d+ distinct reachable states/, "SYMMETRY naming an operator of the module is a configuration TLC runs");
+});
+
+test("real TLC: a liveness property under a constraint is unchecked in tlc and prove, warned of or silenced, and a safety property under one passes", { timeout: 900_000 }, async t => {
+    const tools = await realTlaTools(t);
+    if (tools === undefined) return;
+    const project = temporary("pdd-kit-tla-project-");
+    setVariables(t, { PDD_KIT_TOOLS_HOME: tools });
+    t.after(() => rm(project, { recursive: true, force: true }));
+    const spec = (module: string) => `---- MODULE ${module} ----\nEXTENDS Naturals\nVARIABLES x, done\nvars == <<x, done>>\nInit == x = 0 /\\ done = FALSE\nNext == x' = (x + 1) % 5 /\\ UNCHANGED done\nSpec == Init /\\ [][Next]_vars /\\ WF_vars(Next)\nFinishes == <>done\nSmall == [][x' < 100]_vars\nBound == x < 3\nStep == x' < 3\n====\n`;
+    const write = async (unitName: string, module: string, lines: string) => {
+        const folder = join(project, "verified", "tla", unitName);
+        await mkdir(folder, { recursive: true });
+        await writeFile(join(folder, `${module}.tla`), spec(module));
+        await writeFile(join(folder, `${module}.cfg`), `SPECIFICATION Spec\nCHECK_DEADLOCK FALSE\n${lines}\n`);
+        return join(folder, `${module}.tla`);
+    };
+    const tlc = async (file: string, options: readonly string[] = []) => (await tlaTools.tlc.run([file, ...options], signal())).text;
+    const warned = /^UNCHECKED, never proven:\n {2}- the temporal properties were checked under a constraint/;
+    const silenced = /^UNCHECKED, never proven:\n {2}- the configuration has both a constraint and a property, and -nowarning hides .*run it again without -nowarning\n\n/;
+
+    const live = {
+        State: await write("BoundedLiveness", "State", "PROPERTY Finishes\nCONSTRAINT Bound"),
+        Action: await write("BoundedLiveness", "Action", "PROPERTIES Finishes\nACTION_CONSTRAINT Step"),
+    };
+    for (const file of Object.values(live)) {
+        assert.match(await tlc(file), warned, file);
+        assert.match(await tlc(file, ["-tool"]), warned, "TLC's -tool prints the warning with no Warning: before it");
+        const quiet = await tlc(file, ["-nowarning"]);
+        assert.match(quiet, silenced, file);
+        assert.ok(!quiet.includes("Declaring state or action constraints"), "-nowarning silenced TLC's own warning");
+        assert.match(quiet, /Model checking completed\. No error has been found\./);
+    }
+    const refused = prove(project, tools, "Bounded liveness");
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    for (const module of Object.keys(live)) assert.match(refused.stderr, new RegExp(`UNCHECKED: verified/tla/BoundedLiveness/${module}\\.cfg checks temporal properties under a CONSTRAINT or ACTION_CONSTRAINT`));
+
+    const safe = await write("BoundedSafety", "Safe", "PROPERTY Small\nCONSTRAINT Bound");
+    assert.match(await tlc(safe), /^PASS: /, "TLC doesn't warn of a safety property under a constraint");
+    assert.match(await tlc(safe, ["-nowarning"]), silenced, "with its warnings off, nothing shows the property is a safety one");
+    const proved = prove(project, tools, "Bounded safety");
+    assert.equal(proved.status, 0, proved.stdout + proved.stderr);
+
+    const invariant = await write("BoundedInvariant", "Inv", "INVARIANT Bound\nCONSTRAINT Bound");
+    assert.doesNotMatch(await tlc(invariant, ["-nowarning"]), /^UNCHECKED/, "a constraint with no property is no reason to refuse a silenced run");
 });
 
 test("on Windows the pinned Apalache is the release's apalache-mc.bat, which starts through cmd.exe, and a word cmd could read as more than one is refused before it runs", () => {

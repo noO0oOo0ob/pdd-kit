@@ -28,10 +28,12 @@ import { programFile, shArgv } from "./support/stand-in.ts";
 import { describeResults, jsonObjects } from "../src/backends/verus/tools.ts";
 import { accountTarget, accountTargetProblem, boundedRun, buildConfigProblems, buildEnvironment, configEntries, cutShort, forgetBinary, judgeRefute, logDrift, missingVerus, refuteRuns, refuteTargets, spawnCommand, trustAccount, verusBundleName, type RunCommand } from "../src/backends/verus/account.ts";
 import { readPrinterStops, readVerusDocuments, readVerusRun } from "../src/readers/verus-run.ts";
+import { listedName, loggedDrop, loggedIdentity, readImplHeads, sameImpl, surelyPaths, writtenIdentity } from "../src/backends/verus/impl-heads.ts";
+import { implsIn } from "../src/backends/verus/expand.ts";
 import { compareTrust, describeTrustItems, trustItems, type TrustItem } from "../src/backends/verus/trust.ts";
 import { TrustLedger } from "../src/trust/ledger.ts";
 import { asciiStandIns, fromStandIns, toStandIns } from "../src/backends/verus/ascii.ts";
-import { friendlyName, parseVir, printNode, readImplNames, readVirLog, readVirPath, VirLogError, type VirPathText } from "../src/backends/verus/vir.ts";
+import { friendlyName, parseVir, printNode, readImplNames, readVirLog, readVirPath, VirLogError, rustName, type VirPathText } from "../src/backends/verus/vir.ts";
 import { ownTargetDir } from "./support/cargo-target.ts";
 import { packageId, verusLog, verusRunOutput } from "./support/verus-run.ts";
 import { personal, setVariables, temporary, withVariables } from "./support/hermetic.ts";
@@ -734,8 +736,34 @@ test("setup installs the pinned Verus and the Rust channel it names, which nothi
     assert.deepEqual(verus.ci.install.map(step => step.run), verus.setup.install);
     const ready = verus.setup.ready;
     assert.equal(ready.cwd, undefined, "from the project root, wherever its crates are");
-    assert.match(ready.argv[2]!, /for manifest in \$\("\$git" ls-files 'Cargo\.toml' '\*\/Cargo\.toml' 2>\/dev\/null\); do\n {2}system_run grep -q '\^\\\[package\\\.metadata\\\.verus\\\]' "\$manifest" \|\| continue\n {2}found=1\ndone/, "every crate set up for Verus counts, and none runs");
+    assert.match(ready.argv[2]!, /"\$git" ls-files -z -- 'Cargo\.toml' '\*\/Cargo\.toml' [^\n]*\nwhile IFS= read -r manifest; do\n[^\n]*\n {2}system_run grep -q -e '\^\\\[package\\\.metadata\\\.verus\\\]' -- "\$manifest" \|\| continue\n {2}found=1\ndone/, "every crate set up for Verus counts, and none runs");
     assert.match(ready.argv[2]!, /no crate sets \[package\.metadata\.verus\] yet: run pdd-kit tool verus scaffold --crate <dir>/);
+});
+
+test("the ready check finds a crate set up for Verus whatever characters its path has", { skip: posixLayouts.skip }, async t => {
+    const root = temporary("pdd-kit-verus-ready-paths-");
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const tools = join(root, "tools");
+    const bundle = join(tools, "verus", verusRelease.version, ".verus", here);
+    await mkdir(bundle, { recursive: true });
+    await writeFile(join(bundle, "verus"), "#!/bin/sh\n", { mode: 0o755 });
+    await writeFile(join(bundle, "version.json"), `{ "commit": "${verusRelease.commit}" }\n`);
+    const ready = async (name: string, folder: string, manifest: string) => {
+        const dir = join(root, name);
+        await mkdir(join(dir, folder), { recursive: true });
+        await writeFile(join(dir, folder, "Cargo.toml"), manifest);
+        execFileSync("git", ["init", "-q"], { cwd: dir });
+        execFileSync("git", ["add", "-A"], { cwd: dir });
+        const [sh, ...args] = shArgv(verus.setup.ready.argv, dir);
+        return spawnSync(sh!, args, { cwd: dir, encoding: "utf8", env: { ...process.env, PDD_KIT_TOOLS_HOME: tools } });
+    };
+    for (const [at, folder] of ["crate", "my crate", "cálculo", "crate [v2]*"].entries()) {
+        const ran = await ready(`set-up-${at}`, folder, "[package.metadata.verus]\nverify = true\n");
+        assert.equal(ran.status, 0, `${folder}: ${ran.stderr}`);
+        const plain = await ready(`plain-${at}`, folder, "[package]\n");
+        assert.equal(plain.status, 1, folder);
+        assert.match(plain.stderr, /no crate sets \[package\.metadata\.verus\] yet/);
+    }
 });
 
 test("proofs live in place: a unit's contract is on its own function, the crate holds one spec module, each assumption carries its TRUSTED comment where it is written, and the proof-oriented tests are the crate's own tests", () => {
@@ -1032,6 +1060,141 @@ test("the VIR reader and trust printer read logs Verus wrote: every function by 
     assert.throws(() => parseVir("(a \"b"), /never ends/);
 });
 
+// Real output of the pinned Rust, `rustc -Zunpretty=hir-tree` of the crate beside it (hir/src/lib.rs).
+test("each trait impl's head is read by what rustc resolved it to, in the order the code writes them: an import, an alias and a leading `::` by the item they mean; one only an alias of more than a name or a projection tells is unpinned", async () => {
+    const tree = await readFile(join(fixtures, "hir", "named.hir"), "utf8");
+    const source = await readFile(join(fixtures, "hir", "src", "lib.rs"), "utf8");
+    const heads = (await readImplHeads([tree]))!;
+    assert.deepEqual(heads.map(head => [head.unsafe, head.written, head.trait, head.self]), [
+        [false, "PartialEq", "core::cmp::PartialEq", "named::A"], [true, "Send", "core::marker::Send", "named::A"], [true, "Sync", "core::marker::Sync", "named::Held"], [false, "Same", "core::cmp::Eq", "named::A"],
+        [false, "Pick", "named::inner::Pick", undefined], [false, "From", "core::convert::From", "named::A"], [false, "Pick", "named::inner::Pick", undefined],
+    ]);
+    const written = implsIn(source).map(impl => source.slice(impl.at, impl.bodyAt));
+    assert.deepEqual(heads.map((head, index) => listedName(written[index]!, head.paths)), [
+        "core::cmp::PartialEq for named::A", "core::marker::Send for named::A", "<T: core::marker::Send> core::marker::Sync for named::Held<T> where named::A: core::marker::Sized", "core::cmp::Eq for named::A",
+        "named::inner::Pick for named::Long", "core::convert::From<<named::Held<named::A> as named::inner::Pick>::Out> for named::A", "<const N: usize> named::inner::Pick for [named::A; N]",
+    ]);
+    assert.deepEqual(heads.map(head => head.unpinned), [undefined, undefined, undefined, undefined,
+        "it names the type alias named::Long, which is more than another name of one type: write the type itself",
+        "it names named::inner::Pick::Out of a type that is no parameter of the impl, which another impl decides: write the type itself", undefined]);
+    // A file is read in pieces, which end anywhere.
+    const pieces = Array.from({ length: Math.ceil(tree.length / 997) }, (_, index) => tree.slice(index * 997, (index + 1) * 997));
+    assert.deepEqual(await readImplHeads(pieces), heads);
+    for (const cut of [tree.slice(0, -2), tree.slice(tree.indexOf("\n}\n") + 3), tree.replace("            Item {", "            Item {\n}\n"), ""]) assert.equal(await readImplHeads([cut]), undefined, "a tree cut short is no tree");
+});
+
+// The forms on the right are Verus's own, from its log of impls with these heads.
+// Real output of the pinned Rust for the crate beside it (hir/aliases/lib.rs): the forms on the right are Verus's for the same types.
+test("an alias of the crate is the type it stands for, whole: its arguments, references, tuples, slices and arrays, and other aliases in it; one with parameters, or of a projection, an expression or a function pointer, leaves it open", async () => {
+    const heads = (await readImplHeads([await readFile(join(fixtures, "hir", "aliases.hir"), "utf8")]))!;
+    const written = implsIn(await readFile(join(fixtures, "hir", "aliases", "lib.rs"), "utf8"));
+    const u8 = "(Typ Int (IntRange U 8))";
+    const vec = (type: string) => `(Typ Datatype (Dt Path alloc::t%vec::t%Vec) (${type} (Typ Datatype (Dt Path alloc::t%alloc::t%Global) () ())) ())`;
+    const array = (length: number) => `(Typ Primitive (Primitive Array) (${u8} (Typ ConstInt ${length})))`;
+    const forms: Record<string, string> = {
+        Bytes: vec(u8), Nested: `(Typ Datatype (Dt Tuple 2) (${vec(u8)} ${array(3)}) ())`, Lent: `(Typ MutRef (Typ Primitive (Primitive Slice) (${u8})))`,
+        Pair: `(Typ Datatype (Dt Path aliases::t%G) (${u8} (Typ Bool)) ())`, Unit: "(Typ Datatype (Dt Tuple 0) () ())", Many: `(Typ Datatype (Dt Path aliases::t%C) ((Typ ConstInt 4)) ())`,
+    };
+    const open = ["Sizes", "Sum", "Call", "Item", "Of", "Object", "Inner"];
+    const names = [...Object.keys(forms), ...open];
+    assert.equal(heads.length, names.length);
+    for (const [index, name] of names.entries()) {
+        const identity = writtenIdentity(written[index]!.head, heads[index]!.paths, heads[index]!.trait);
+        for (const [other, form] of Object.entries(forms)) {
+            const said = sameImpl(identity, loggedIdentity("aliases::t%Tag" as VirPathText, parseVir(`((Typ Datatype (Dt Path aliases::t%T) () ()) ${form})`)[0]));
+            if (name in forms) assert.equal(said, name === other ? "same" : "differs", `${name}: ${other}`);
+            else assert.notEqual(said, "same", `${name}: ${other}`);
+        }
+    }
+    assert.ok(heads.every(head => head.unpinned !== undefined), "a list line can still not say what an alias stands for");
+});
+
+test("an impl of Verus's log is the one a head writes when its trait, its type and every argument are the same, whatever the head leaves out or calls them; another argument tells two apart, and an alias, a projection or an expression leaves it open", () => {
+    const paths = [["Tag", "app::Tag"], ["other::Tag", "app::other::Tag"], ["T", "app::T"], ["R", "app::R"], ["G", "app::G"], ["C", "app::C"], ["Short", "app::T"], ["Num", "u8"], ["Vec", "alloc::vec::Vec"], ["Box", "alloc::boxed::Box"], ["Ghost", "verus_builtin::Ghost"], ["nat", "verus_builtin::nat"], ["r::try::K", "app::try::K"]]
+        .map(([written, means]) => ({ written: written!, means: means!, exact: true }));
+    const open = [{ written: "Long", means: "app::Long", exact: false }, { written: "Pick", means: "app::Pick", exact: true }, { written: "In", means: "app::f::{closure#0}::In", exact: true }, { written: "Twice", means: "app::a::Twice", exact: true }, { written: "Twice", means: "app::b::Twice", exact: true }];
+    const written = (head: string, trait = "app::Tag") => writtenIdentity(head, [...paths, ...open], rustName(trait));
+    const logged = (types: string, trait = "app::t%Tag") => loggedIdentity(trait as VirPathText, parseVir(`(${types})`)[0]);
+    const T = "(Typ Datatype (Dt Path app::t%T) () ())";
+    const [u8, u16] = ["(Typ Int (IntRange U 8))", "(Typ Int (IntRange U 16))"];
+    const global = "(Typ Datatype (Dt Path alloc::t%alloc::t%Global) () ())";
+    const pairs: [string, string][] = [
+        ["impl Tag<u8> for T", `${T} ${u8}`], ["unsafe impl crate :: Tag < u16 > for T", `${T} ${u16}`], ["impl Tag<Num> for Short", `${T} ${u8}`], ["impl Tag<Self> for T", `${T} ${T}`], ["impl Tag<nat> for T", `${T} (Typ Int (IntRange Nat))`], ["impl Tag<r#r::r#try::K> for T", `${T} (Typ Datatype (Dt Path app::t%try::t%K) () ())`],
+        ["impl<'a> Tag<&'a mut u8> for R<'a>", `(Typ Datatype (Dt Path app::t%R) () ()) (Typ MutRef ${u8})`], ["impl Tag<&&u8> for T", `${T} (Typ Decorate (TypDecoration Ref) None (Typ Decorate (TypDecoration Ref) None ${u8}))`],
+        ["impl Tag<Box<u8>> for T", `${T} (Typ Decorate (TypDecoration Box) (TypDecorationArg :allocator_typ ${global}) ${u8})`], ["impl Tag<Vec<u8>> for T", `${T} (Typ Datatype (Dt Path alloc::t%vec::t%Vec) (${u8} ${global}) ())`], ["impl Tag<Ghost<u8>> for T", `${T} (Typ Decorate (TypDecoration Ghost) None ${u8})`],
+        ["impl Tag<[u8; 3]> for T", `${T} (Typ Primitive (Primitive Array) (${u8} (Typ ConstInt 3)))`], ["impl Tag<[u8]> for T", `${T} (Typ Primitive (Primitive Slice) (${u8}))`], ["impl Tag<str> for T", `${T} (Typ Primitive (Primitive StrSlice) ())`],
+        ["impl Tag<()> for T", `${T} (Typ Datatype (Dt Tuple 0) () ())`], ["impl Tag<(u8, (T))> for T", `${T} (Typ Datatype (Dt Tuple 2) (${u8} ${T}) ())`], ["impl Tag<(u8,)> for T", `${T} (Typ Datatype (Dt Tuple 1) (${u8}) ())`],
+        ["impl<A: Clone, const N: usize> Tag<G<A, C<{ N }>>> for Vec<A> where A: Copy", `(Typ Datatype (Dt Path alloc::t%vec::t%Vec) ((Typ TypParam "A") ${global}) ()) (Typ Datatype (Dt Path app::t%G) ((Typ TypParam "A") (Typ Datatype (Dt Path app::t%C) ((Typ TypParam "N")) ())) ())`],
+    ];
+    // Each head is its own form's impl, and no other's.
+    for (const [head, own] of pairs) for (const [, form] of pairs) assert.equal(sameImpl(written(head), logged(form)), form === own ? "same" : "differs", `${head}: ${form}`);
+    assert.equal(sameImpl(written("impl other::Tag<u8> for T", "app::other::Tag"), logged(`${T} ${u8}`)), "differs");
+    assert.equal(sameImpl(written("impl other::Tag<u8> for T", "app::other::Tag"), logged(`${T} ${u8}`, "app::t%other::t%Tag")), "same");
+    // What can't be read is no other impl's either, unless something beside it tells.
+    for (const head of ["Long", "<u8 as Pick>::X", "C<{ 1 + 1 }>", "In", "Twice", "*const u8", "fn(u8) -> u8", "Vec<u8, T, u8>", "missing"]) assert.notEqual(sameImpl(written(`impl Tag<${head}> for T`), logged(`${T} (Typ Datatype (Dt Path app::t%Long) () ())`)), "same", head);
+    for (const head of ["Long", "<u8 as Pick>::X", "In", "Twice", "*const u8"]) {
+        assert.equal(sameImpl(written(`impl Tag<${head}> for T`), logged(`${T} ${u8}`)), "unknown", head);
+        assert.equal(sameImpl(written(`impl Tag<${head}> for G<u8, u8>`), logged(`${T} ${u8}`)), "differs", head);
+    }
+    for (const form of ["(Typ Datatype (Dt Path app::_::t%T) () ())", "(Typ Datatype (Dt Path app::body::t%T) () ())", "(Typ Datatype (Dt Path app::tdis%1%T) () ())", "(Typ Projection :trait_typ_args ())", "(Typ ConstInt -3)", "(Typ New 1)"]) assert.equal(sameImpl(written("impl Tag<T> for T"), logged(`${T} ${form}`)), "unknown", form);
+    assert.equal(sameImpl(written("impl Tag for T"), logged(`${T} ${u8}`)), "unknown", "an argument the trait has a default for");
+    const dropped = loggedDrop("core::t%ops::t%drop::t%Drop" as VirPathText, "app::t%G" as VirPathText);
+    assert.equal(sameImpl(written("impl<A, B> Drop for G<A, B>", "core::ops::drop::Drop"), dropped), "same");
+    assert.equal(sameImpl(written("impl Drop for T", "core::ops::drop::Drop"), dropped), "differs");
+    assert.equal(sameImpl(undefined, logged(`${T} ${u8}`)), "unknown");
+});
+
+test("an impl is surely one of the log's paths when every way to give each path an impl of its own gives it one that checks it whole, on every small case, whatever order the impls and the paths come in", () => {
+    /** By trying every way: the paths a path of the impl's is linked with, by impls that could be both, each given an impl of its own. */
+    const byHand = (impls: number, paths: readonly ReadonlyMap<number, boolean>[]): number[] => Array.from({ length: impls }, (_, impl) => impl).filter(impl => {
+        let linked = paths.filter(path => path.has(impl));
+        for (let before = 0; before !== linked.length;) {
+            before = linked.length;
+            linked = paths.filter(path => linked.some(other => [...other.keys()].some(one => path.has(one))));
+        }
+        const ways = linked.reduce<number[][]>((found, path) => found.flatMap(way => [...path.keys()].filter(one => !way.includes(one)).map(one => [...way, one])), [[]]);
+        return linked.length > 0 && ways.length > 0 && ways.every(way => way.includes(impl) && linked[way.indexOf(impl)]!.get(impl));
+    });
+    let seed = 20261226;
+    const below = (limit: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return Math.floor(seed / 2 ** 32 * limit); };
+    const mixed = (length: number) => { const order = Array.from({ length }, (_, at) => at); for (let at = length - 1; at > 0; at--) { const other = below(at + 1); [order[at], order[other]] = [order[other]!, order[at]!]; } return order; };
+    let some = 0;
+    for (let round = 0; round < 4_000; round++) {
+        const [impls, count, share] = [1 + below(5), below(6), 1 + below(3)];
+        const paths = Array.from({ length: count }, () => new Map(Array.from({ length: impls }, (_, impl) => impl).filter(() => below(4) < share).map(impl => [impl, below(5) > 0] as const)));
+        const expected = byHand(impls, paths);
+        if (expected.length > 0 && expected.length < impls) some++;
+        assert.deepEqual([...surelyPaths(impls, paths)].sort(), expected, JSON.stringify(paths.map(path => [...path])));
+        const [names, order] = [mixed(impls), mixed(count)];
+        const shuffled = order.map(at => new Map([...paths[at]!].map(([impl, whole]) => [names[impl]!, whole] as const).sort(() => below(2) - 0.5)));
+        assert.deepEqual([...surelyPaths(impls, shuffled)].sort(), expected.map(impl => names[impl]!).sort(), "in another order");
+    }
+    assert.ok(some > 400, `${some} cases settle some impls and not others`);
+    // The case of two calls of one macro: an alias that could be either path, and an array that is only one.
+    assert.deepEqual([...surelyPaths(2, [new Map([[0, true], [1, true]]), new Map([[0, true]])])].sort(), [0, 1]);
+});
+
+test("two impls at one path, a binary's and its library's of the same name, each keep their place", async () => {
+    const form = "(trait_impl app::impl&%0 app::t%Tag)";
+    const log = readVirLog(`${form}\n${form}\n(arch_word_bits (ArchWordBits Either32Or64))\n`);
+    const line = (place: string) => `app::impl&%0   ###   app::Tag   ###   app::T   ###   ${place} (#0)`;
+    const found = readImplNames(`${line("src/lib.rs:3:1: 3:9")}\n${line("src/main.rs:5:2: 5:9")}\n`, log).get("app::impl&%0" as VirPathText)!;
+    assert.deepEqual([found.file, found.line, found.others], ["src/main.rs", 5, [{ file: "src/lib.rs", line: 3, column: 1 }]]);
+    assert.throws(() => readImplNames(`${line("src/lib.rs:3:1: 3:9")}\n`, log), /the impl names list 1 impl\(s\), and the VIR log 2/);
+});
+
+test("a list names an impl with each path in full and its raw names, comments and `#` plainly, and a path its text doesn't hold whole beside it", () => {
+    const paths = [{ written: "Tag", means: "app::Tag", exact: true }, { written: "try::H", means: "app::try::H", exact: true }, { written: "a::B::C", means: "dep::C", exact: true }];
+    assert.equal(listedName("unsafe impl<'Tag, T: Tag> Tag /* Tag */ for r#try :: H<T, '#', \"Tag\", a::B<T>::C>", paths), "<'Tag, T: app::Tag> app::Tag for app::try::H<T, '\\u{23}', \"Tag\", a::B<T>::C> (a::B::C = dep::C)");
+    assert.equal(listedName("impl X for X", [{ written: "X", means: "app::X", exact: true }, { written: "X", means: "dep::X", exact: true }]), "X for X (X = app::X, X = dep::X)");
+});
+
+test("a Drop impl Verus checks is no trusted item, on a generic type too, and one written outside verus! is", async () => {
+    const log = readVirLog(await readFile(join(fixtures, "vir", "verified-drop.vir"), "utf8"));
+    assert.deepEqual(log.functions.map(entry => [entry.path, entry.dropOf]), [["dropper::impl&%1::drop", "dropper::t%Checked"], ["dropper::impl&%2::drop", "dropper::t%Held"]]);
+    assert.deepEqual(trustItems(log, { crate: "dropper" }).filter(item => !item.ignored).map(item => [item.id, item.path, `${item.file}:${item.line}`]), [["drop", "dropper::t%Ignored", "src/lib.rs:25"]]);
+});
+
 test("the VIR reader keeps each path as Verus prints it, so no two items Verus keeps apart are one, and friendlyName gives its Rust name: each name without its namespace or disambiguator, a foreign block left out", async () => {
     const log = readVirLog(await readFile(join(fixtures, "vir", "paths.vir"), "utf8"));
     const ours = <Text extends string>(paths: Iterable<Text>) => [...paths].filter(path => path.startsWith("paths::"));
@@ -1135,7 +1298,7 @@ test("Verus's impl names place each impl at its own line, the impls of two const
     assert.deepEqual(trustItems(log, { crate: "paths", implNames: names }).filter(item => item.trait !== undefined).map(item => [item.path, item.implFor, `${item.file}:${item.line}`]), [
         ["paths::_::impl&%0::clone", "paths::A", "src/lib.rs:10"], ["paths::vdis%1%_::impl&%0::clone", "paths::B", "src/lib.rs:13"],
     ], "each clone is placed at its own impl, never at the other's");
-    const other = { ...log, traitImpls: new Map([["paths::t%m::impl&%0", "core::t%clone::t%Clone"], ["paths::vdis%1%_::impl&%0", "core::t%clone::t%Clone"]] as [VirPathText, VirPathText][]) };
+    const other = { ...log, implForms: [["paths::t%m::impl&%0", "core::t%clone::t%Clone"], ["paths::vdis%1%_::impl&%0", "core::t%clone::t%Clone"]] as [VirPathText, VirPathText][] };
     assert.throws(() => readImplNames(text, other), /line 1 of the impl names is paths::_::impl&%0 of core::clone::Clone, and the VIR log's impl there is paths::t%m::impl&%0 of core::t%clone::t%Clone/);
     assert.throws(() => readImplNames(`${text.split("\n")[0]}\n`, log), /the impl names list 1 impl\(s\), and the VIR log 2/);
 });

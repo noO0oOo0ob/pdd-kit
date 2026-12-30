@@ -2,6 +2,33 @@
 
 ## [Unreleased]
 
+## [0.0.20] - 2026-12-26
+
+TLA+ checks no longer pass a model when TLC checked nothing, or when it warned that it could miss a violation.
+
+- **Liveness under a constraint.** A false liveness property could pass when the configuration has a `CONSTRAINT` or `ACTION_CONSTRAINT`. TLC warns about this, and `pdd-kit tool tla tlc`, prove and CI now report the run as `UNCHECKED`. A safety property under a constraint still passes. ([#809](https://github.com/githubnext/pdd-kit/issues/809), [#810](https://github.com/githubnext/pdd-kit/pull/810))
+- **Models with no state.** A model whose initial predicate contradicts itself passed, though TLC explored nothing. It is now `UNCHECKED`. A module that checks only its `ASSUME`s still passes. ([#807](https://github.com/githubnext/pdd-kit/pull/807))
+- **Breaking change:** a TLA+ model that passed before can now be `UNCHECKED`. For liveness, remove the constraint and bound the counter in the action's guard. For a model with no state, fix its initial predicate or its constants. Then run `pdd-ship` again to update the TLA+ step in your CI.
+- **Verus: two impls in one place.** A dependency's macro could make `pdd-kit tool verus trust` take an impl that Verus never checked for one that it did. The check now compares what the impls are, not only where they are. It also no longer reports a binary's verified impls when the binary shares its library's name. Run `pdd-kit tool verus trust-gate` to update the gate your CI runs. ([#814](https://github.com/githubnext/pdd-kit/issues/814), [#816](https://github.com/githubnext/pdd-kit/pull/816))
+
+Thanks to [@kanaiyathacker1980](https://github.com/kanaiyathacker1980) for finding both TLA+ problems, and for fixing one of them in [#807](https://github.com/githubnext/pdd-kit/pull/807).
+
+## [0.0.19] - 2026-12-26
+
+The trust checks for Verus and LemmaScript, and the progress record, now catch cases where a proof could count for more than it showed.
+
+- **Stricter Verus trust check.** With `--expect trusted.txt`, `pdd-kit tool verus trust` now needs every `pdd_spot` test verified. The list must also name each trait impl that your build compiles and Verus doesn't verify, and trust that only your sources show, such as `#[no_mangle]` or a build script. With or without a list, it no longer misses an impl such as `unsafe impl Fits<{ N }> for Buf<N>`, or a trait that a dependency re-exports under another name. ([#785](https://github.com/githubnext/pdd-kit/issues/785), [#797](https://github.com/githubnext/pdd-kit/pull/797), [#799](https://github.com/githubnext/pdd-kit/issues/799), [#811](https://github.com/githubnext/pdd-kit/pull/811), [#812](https://github.com/githubnext/pdd-kit/issues/812), [#813](https://github.com/githubnext/pdd-kit/pull/813))
+- **Fewer wrong refusals.** The Verus check accepts a `Drop` impl that Verus verifies, and an attribute in a `macro_rules!` pattern. Remove a `// TRUSTED:` comment that it now reports as `STRAY`. ([#811](https://github.com/githubnext/pdd-kit/pull/811))
+- **Breaking change:** a crate that passed before can now fail. Run `pdd-kit tool verus trust` on it. For each `NOT LISTED` line, review the item, then copy the name into your list. Names are now full paths, such as `unsafe_impl core::marker::Send for app::Handle`. For each `MISSING` line, add a `// TRUSTED:` comment that says why it's safe. Then run `pdd-kit tool verus trust-gate` to update the gate your CI runs.
+- **LemmaScript contracts for packages.** You can state a contract for a function you import from a package again, such as `//@ extern roundUp`. 0.0.18 refused it. The check now refuses a contract that names something undefined, such as a misspelled constant, because it could prove anything. If your proof fails for that reason, write the value itself, then run `pdd-kit tool lemmascript trust-gate`. ([#802](https://github.com/githubnext/pdd-kit/issues/802), [#804](https://github.com/githubnext/pdd-kit/pull/804), [#805](https://github.com/githubnext/pdd-kit/issues/805), [#806](https://github.com/githubnext/pdd-kit/pull/806))
+- **Proofs tied to the files they read.** `proved` no longer counts a check when git ignores a file that the check read, such as a `.proof.lean`, a generated `.rs` file or an imported module in another folder, because that file could change unseen. PDD Kit names the file and what to do. If a plan isn't recorded as `proved` yet, run its trust check once more after you update. ([#769](https://github.com/githubnext/pdd-kit/issues/769), [#796](https://github.com/githubnext/pdd-kit/pull/796), [#800](https://github.com/githubnext/pdd-kit/issues/800), [#808](https://github.com/githubnext/pdd-kit/pull/808))
+- **Clearer reason on Windows drives.** Under WSL, when your project is on a drive that can't keep PDD Kit's receipts, `proved` says so and tells you how to move the project. Before, it blamed changed files. ([#760](https://github.com/githubnext/pdd-kit/issues/760), [#798](https://github.com/githubnext/pdd-kit/pull/798))
+- **Paths with spaces.** The `ready` checks for LemmaScript and Verus, and the C# step in CI, find files whose path has a space or a character outside ASCII. Run `pdd-ship` again to update the C# step. ([#776](https://github.com/githubnext/pdd-kit/pull/776), [#784](https://github.com/githubnext/pdd-kit/pull/784))
+- **TLA+ fixes.** `tlc` reports a property that the initial state violates as a counterexample, `cfg` handles a `fairness` of several lines, and `tlc --config` takes a configuration outside the spec's folder. ([#787](https://github.com/githubnext/pdd-kit/pull/787), [#789](https://github.com/githubnext/pdd-kit/pull/789), [#808](https://github.com/githubnext/pdd-kit/pull/808))
+- **Steadier installs.** Tool installs try again after a short network failure. ([#790](https://github.com/githubnext/pdd-kit/pull/790))
+
+Thanks to [@kanaiyathacker1980](https://github.com/kanaiyathacker1980) for the path, TLA+ and LemmaScript fixes, to [@jay23606](https://github.com/jay23606) for making edits to files that git assumes unchanged count in [#801](https://github.com/githubnext/pdd-kit/pull/801), to [@brixtonpham](https://github.com/brixtonpham) for keeping `ast_grep` out of PDD Kit's state folder in [#775](https://github.com/githubnext/pdd-kit/pull/775), and to [@jellydn](https://github.com/jellydn) for reporting [#785](https://github.com/githubnext/pdd-kit/issues/785).
+
 ## [0.0.18] - 2026-12-22
 
 LemmaScript's trust gate now refuses a proof that can hold while your code behaves differently in Node.js, and proof checks take less time.

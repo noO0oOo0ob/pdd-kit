@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
-import { chmod, cp, mkdir, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -1867,6 +1867,45 @@ test("a unit's Lean files are named as lsc names them, after the first //@ lean-
     }
 });
 
+test("the ready check builds every Lake package beside a package.json, whatever characters its path has, and fails when one doesn't build or git can't list them", { skip: skipWithoutShell }, async () => {
+    const dir = temporary("pdd-kit-ready-packages-");
+    try {
+        // A stand-in lake that names the folder of each build, and fails in one that holds a file named broken.
+        const elan = await fakeElanHome("#!/bin/sh\n[ \"$1\" = build ] || exit 0\necho \"built $(basename \"$PWD\")\"\n[ ! -e broken ]\n");
+        const script = ls.setup.ready.argv[2]!.replace(pinnedLscLines.join("\n"), () => "lsc() { :; }");
+        assert.notEqual(script, ls.setup.ready.argv[2], "a stand-in for lsc");
+        const ready = async (folders: string[], broken?: string, env: NodeJS.ProcessEnv = {}) => {
+            const project = await realpath(await mkdtemp(join(dir, "project-")));
+            for (const folder of folders) {
+                await mkdir(join(project, folder), { recursive: true });
+                for (const [name, text] of [["package.json", "{}\n"], ["lakefile.lean", ""], ["lean-toolchain", "leanprover/lean4:v4.34.0\n"], ...folder === broken ? [["broken", ""]] : []]) await writeFile(join(project, folder, name!), text!);
+            }
+            execFileSync("git", ["init", "-q"], { cwd: project });
+            execFileSync("git", ["add", "-A"], { cwd: project });
+            const ran = spawnSync(posixSh, ["-c", script], { cwd: project, encoding: "utf8", env: { ...process.env, ELAN_HOME: elan, ...env } });
+            return { code: ran.status, built: ran.stdout.split("\n").filter(line => line.startsWith("built ")).sort(), out: `${ran.stdout}${ran.stderr}` };
+        };
+        for (const folder of ["App", "My App", "Aplicación", "App [v2]*"]) {
+            const alone = await ready([folder]);
+            assert.equal(alone.code, 0, `${folder}: ${alone.out}`);
+            assert.deepEqual(alone.built, [`built ${folder}`]);
+            const second = await ready(["First", folder], folder);
+            assert.notEqual(second.code, 0, `${folder} doesn't build, and the check passed: ${second.out}`);
+        }
+        const split = await ready(["First", "My\nApp"], "My\nApp");
+        assert.notEqual(split.code, 0, split.out);
+        assert.match(split.out, /has a line break in its name/);
+        const none = await ready([]);
+        assert.equal(none.code, 1, none.out);
+        assert.match(none.out, /no Lake package beside a package\.json yet/);
+        const blind = await ready(["App"], undefined, { GIT_DIR: join(dir, "no-such-git") });
+        assert.notEqual(blind.code, 0, blind.out);
+        assert.match(blind.out, /git can't list the lakefiles it tracks/);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
 test("the build and gate CI steps find every committed unit, in a folder whose name holds a space or a non-ASCII letter, by the name its //@ lean-module gives it, and stop when git can't list the committed .def.lean files", { skip: skipWithoutShell }, async () => {
     const dir = temporary("pdd-kit-ci-units-");
     try {
@@ -3135,7 +3174,7 @@ test("real LemmaScript: prove ends with the trust gate, which passes an //@ exte
         };
         const trusted = await prove("pddtotal");
         assert.equal(trusted.code, 0, trusted.out);
-        assert.match(trusted.out, /^justified {2}\/\/@ extern roundUp \(lsc's opaque roundUp, whose contract is the axiom roundUp_spec; lsc assumes pure: same arguments, same result, changes neither its arguments nor any other state\) {2}src\/pddtotal\.ts:7 {2}\/\/ TRUSTED: the package's rounding/m);
+        assert.match(trusted.out, /^justified {2}\/\/@ extern roundUp \(lsc's opaque roundUp, whose contract is the axiom roundUp_spec; lsc assumes pure: same arguments, same result, changes neither its arguments nor any other state; lsc \S+ never checks its requires \(x >= 0\) where this file calls it: [^\n]*\) {2}src\/pddtotal\.ts:7 {2}\/\/ TRUSTED: the package's rounding/m);
         assert.match(trusted.out, /^proven {5}total {2}src\/pddtotal\.ts {2}«pddtotal\.proof» proves total\.spec, the generated total\.spec_triple$/m);
         assert.match(trusted.out, /\ntrust account: justified\n/);
         await writeFile(join(cwd, "src", "pddtotal.ts"), total.replace(/\/\/ TRUSTED: .*\n/, ""));
@@ -3147,6 +3186,49 @@ test("real LemmaScript: prove ends with the trust gate, which passes an //@ exte
         assert.match(cheats.out, /^SKIP {7}src\/pddlie\.ts:1 {2}\/\/@ skip leaves skipped out of what lsc verifies/m);
         assert.match(cheats.out, /^LEAN {7}«pddlie\.spec» axiom falsehood: /m);
         assert.match(cheats.out, /^LEAN {7}«pddlie\.proof» theorem lie\.spec: it depends on an axiom lsc didn't write for an extern: falsehood$/m);
+    } finally {
+        await rm(cwd, { recursive: true, force: true });
+    }
+});
+
+test("real LemmaScript: the trust gate refuses an //@ extern contract that names something undefined, which Lean's axiom states of every value and so proves anything, and one that Lean would read as something else than JavaScript does", { skip: real, timeout: 1_800_000 }, async () => {
+    const typo = (limit: string, claim: string, result: string) => [
+        "// TRUSTED: up never passes the limit", "//@ extern up", `//@ ensures \\result <= ${limit}`, "declare function up(x: number): number;", "",
+        `//@ ensures \\result === ${claim}`, "export function f(x: number): number {", `  return ${result};`, "}", "",
+    ].join("\n");
+    const sound = [
+        "import { fee } from \"fees\";", "",
+        "// TRUSTED: the package's fee is never negative", "//@ extern fee", "//@ ensures \\result >= 0", "declare function feeContract(x: number): number;", "",
+        "//@ ensures \\result >= 0", "export function charged(x: number): number {", "  return fee(x);", "}", "",
+    ].join("\n");
+    const terminates = "set_option velvet.semantics.termination \"total\"\n\n";
+    const cwd = await fixture(["pddtypo.types", "pddtypo.def", "pddtypo.proof", "pddsound.types", "pddsound.def", "pddsound.proof"], {
+        "pddtypo.ts": typo("limt", "12345", "up(x) + x"), "pddtypo.proof.lean": `import «pddtypo.def»\n\n${terminates}prove_correct f by\n  exact absurd (up_spec (limt := up 0 - 1) 0) (by omega)\n`,
+        "pddsound.ts": sound, "pddsound.proof.lean": `import «pddsound.def»\n\n${terminates}prove_correct charged by\n  velvet_vcgen [charged] with (expose_names; try finish)\n  simp only [Pure.charged]\n  exact fee_spec x\n`,
+    });
+    try {
+        const prove = (name: string) => runRealCommand(ls.commands.prove(unit({ name, source: `src/${name}.ts::${name}`, files: [`src/${name}.ts`] })), cwd);
+        const misspelled = await prove("pddtypo");
+        assert.equal(misspelled.code, 1, misspelled.out);
+        assert.match(misspelled.out, /^proven {5}f {2}/m, "Lean accepts the proof, so nothing but the contract is wrong");
+        assert.match(misspelled.out, /^CONTRACT {3}src\/pddtypo\.ts {2}the contract of up names limt, which nothing defines where lsc writes the contract, so Lean's axiom up_spec states it of every value of that name, which can prove anything: /m);
+        assert.match(misspelled.out, /^UNFAITHFUL src\/pddtypo\.ts:3 {2}`up`'s ensures names `limt`, which lsc resolves to nothing where it writes the contract: /m);
+        // Lean has a `default` and a `min` of its own, a const of the file comes after the contract, and a natural number stops at 0.
+        for (const [limit, line] of [
+            ["default", /^UNFAITHFUL src\/pddtypo\.ts:3 {2}`up`'s ensures names `default`, /m],
+            ["min(x, 0)", /^UNFAITHFUL src\/pddtypo\.ts:3 {2}`up`'s ensures names `min`, /m],
+            ["LIMIT", /^UNFAITHFUL src\/pddtypo\.ts:3 {2}`up`'s ensures names `LIMIT`, .* a const of the file, which comes after it/m],
+        ] as const) {
+            await writeFile(join(cwd, "src", "pddtypo.ts"), `${typo(limit, "x", "x")}const LIMIT = 10;\n`);
+            await writeFile(join(cwd, "src", "pddtypo.proof.lean"), `import «pddtypo.def»\n\n${terminates}prove_correct f by\n  velvet_vcgen [f] with (expose_names; try finish)\n  all_goals simp [Pure.f]\n`);
+            const other = await prove("pddtypo");
+            assert.equal(other.code, 1, other.out);
+            assert.match(other.out, line);
+        }
+        const right = await prove("pddsound");
+        assert.equal(right.code, 0, right.out);
+        assert.match(right.out, /^justified {2}\/\/@ extern fee \(lsc's opaque fee, /m);
+        assert.match(right.out, /\ntrust account: justified\n/);
     } finally {
         await rm(cwd, { recursive: true, force: true });
     }

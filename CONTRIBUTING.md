@@ -57,6 +57,12 @@ npm run ensure --workspace @githubnext/pdd-kit-natives # prints "PDD Kit's nativ
 
 Keep PDD Kit's version at `0.0.0` in the checkout. Run `node scripts/release-version.mjs` to check it. Only the [release workflow](docs/agent-guides/releasing.md) sets the version in the archives, from a tag such as `0.0.1`.
 
+## Work with a coding agent
+
+The repository has a skill for coding agents, [`pdd-kit-dev`](.agents/skills/pdd-kit-dev/SKILL.md). It takes a change from the first test to the pull request, and uses this checkout's own PDD Kit to plan and prove it. To use it, start your agent in the checkout and ask it to use the `pdd-kit-dev` skill.
+
+Most agents find the skill in `.agents/skills/`. Claude Code finds it through a symbolic link in `.claude/skills/`. If your agent doesn't list the skill, ask it to read `.agents/skills/pdd-kit-dev/SKILL.md`. That can happen on Windows, where Git writes the link as a text file unless symbolic links are turned on.
+
 ## Run the tests
 
 Run the same checks as continuous integration (CI):
@@ -111,6 +117,20 @@ The skills are in `apps/skills/core/`, and each agent's integration is in `apps/
 
 For every folder, see the [repository map](docs/agent-guides/project-and-development.md#repository-map). For how the parts work together, see [Architecture](docs/agent-guides/architecture.md).
 
+## Hard rules
+
+Every change to the code or the skills follows these rules:
+
+- **One core, thin adapters.** Put shared behavior in `packages/core` and skills in `apps/skills/core`. Keep agent names and tool versions out of shared skills.
+- **Keep TLA+ models beside their source.** Put each unit's modules, configurations and `crosscheck/` in `<Module>.model/` at the nearest common source owner.
+- **Check each agent's format against the agent.** Verify manifests, hooks, and settings against a released version.
+- **Check language support** with the pinned tool or its exact source, not documentation, memory, or lists.
+- **In `supports()`, run the tool on existing files only.** Report errors. Reject code the tool translates incorrectly.
+- **Keep [pins](docs/agent-guides/core.md#pins-live-in-code-only) in code.** Install the exact version. If installation fails, stop. Report the tool, version, error, and download hosts.
+- **Start programs by absolute path** through [program-launch.ts](packages/core/src/program-launch.ts).
+- **Isolate tests.** Use temporary directories for `HOME`, `PDD_KIT_TOOLS_HOME`, and agent settings.
+- **Leave out AI attribution** in commits, tags, release notes, and pull requests.
+
 ## Common tasks
 
 Find your task in this table:
@@ -136,7 +156,7 @@ npm test
 
 Commit the plugins' copies with the skill. `npm test` fails while a copy differs from its skill.
 
-Every change also follows the hard rules in [AGENTS.md](AGENTS.md).
+Every change also follows the [hard rules](#hard-rules).
 
 ### Run mutation testing in CI
 
@@ -163,7 +183,7 @@ Find the check's name on the pull request, and open its **Details** to read the 
 
 A pull request runs only the test files that its change can affect. Those are files that import a changed file, directly or transitively, or name one such as a script or skill. Tests that list a folder's files always run. A change that no test reaches runs every test file.
 
-Changes to `package.json`, a lockfile, `tsconfig.json`, `.github/`, the native module, or test support files run every test file. Pushes to `main`, the merge queue, and nightly runs execute every file before any change reaches `main`. The `plan the test runs` job lists the chosen files. It also runs `npm run changelog:check`. If a fragment fails, see [Add a changelog entry](#add-a-changelog-entry).
+Changes to `package.json`, a lockfile, `tsconfig.json`, `.github/`, the native module, or test support files run every test file. Pushes to `main` and nightly runs execute every file. The `plan the test runs` job lists the chosen files. It also runs `npm run changelog:check`. If a fragment fails, see [Add a changelog entry](#add-a-changelog-entry).
 
 A pull request runs these checks:
 
@@ -176,7 +196,7 @@ A pull request runs these checks:
 | `install (macos-latest)` | The tests of `scripts/install.sh` under macOS's bash 3.2, an install of the newest release, and the tests of the Atomic and Pi integrations | On macOS: `node --test --test-force-exit tests/install.test.ts`, then the Atomic and Pi tests as the next paragraph shows |
 | `install (windows-latest)` | Passes when every `install (windows-latest, …)` runner passes. Six runners share the Windows tests of `scripts/install.ps1`, `scripts/install.cmd`, `pdd-kit setup` and the plugins' start scripts by test; one more installs the newest release and tests the Atomic and Pi integrations | The installer and setup tests run only in CI, because `install.ps1` changes the user's `PATH` in the registry. Read their output in the job's log. On Windows: `node --test --test-force-exit tests/plugins.test.ts`, then the Atomic and Pi tests as the next paragraph shows |
 | `musl installs (Alpine, RUNNER)` | In an Alpine Linux container on x64 and on arm64, with no network: the install of each proof tool with no build for musl stops before it downloads anything. Then, with the network: the independent `lsc` bootstrap installs the pinned package. A pull request can merge while it fails, for now | With Docker: `docker run --rm --network none -v "$PWD:/repo" -w /repo node:24-alpine node --test --test-force-exit packages/core/test/musl-installs.test.ts` |
-| `Analyze (LANGUAGE)` | CodeQL code scanning of `actions`, `csharp`, `javascript-typescript` or `rust` code. A pull request analyzes only the languages whose files it changes, and passes the others without analysis; `main` and the merge queue analyze all four | Open the alert on the pull request, or under **Security** > **Code scanning**, and fix the code it names |
+| `Analyze (LANGUAGE)` | CodeQL code scanning of `actions`, `csharp`, `javascript-typescript` or `rust` code. A pull request analyzes all four, whatever it changes, because `main` requires a result for each | Open the alert on the pull request, or under **Security** > **Code scanning**, and fix the code it names |
 | `dependency review` | Fails when the pull request adds a dependency with a known vulnerability of moderate severity or higher. A pull request that changes no manifest, lockfile or workflow passes without the review | Read the summary comment on the pull request, then update or remove that dependency |
 | `build PLATFORM`, `install OS` and the other `release` jobs | The release build, on a pull request that changes release files: what the archives are built from (not its tests), the installers, or the release test | See [Test a release without publishing](docs/agent-guides/releasing.md#test-a-release-without-publishing) |
 | `source install (…)` | An install from source with this checkout's installer, on a pull request that changes the installers or the native module | `PDD_KIT_SOURCE_TEST=sh node --test --test-force-exit tests/source-install.test.ts`, with Rust and a C compiler (it takes minutes) |
@@ -230,4 +250,6 @@ For external contributions, credit the author inside the parentheses after the p
 1. Open the pull request against `main`, and complete the pull request template: what changed, why, and how you tested it.
 1. Make sure that every required check passes, and resolve each review thread.
 
-A maintainer reviews the pull request and adds it to the merge queue, for example with `gh pr merge --auto --squash --match-head-commit SHA`. The queue merges each pull request onto the newest `main`, together with the others ahead of it, and runs the required checks on that result. It squash-merges the pull request only when they pass, so two changes that pass on their own but break together never reach `main`.
+A maintainer reviews the pull request and merges it, for example with `gh pr merge --auto --squash --match-head-commit SHA`. GitHub squash-merges it once every required check passes. The branch doesn't have to be up to date with `main`.
+
+Two pull requests can pass on their own and break together. The run on `main` after a merge is the first to test them combined, so if that run fails, fix it or revert the change that broke it before you merge anything else. A release needs a commit that [passed CI on `main`](docs/agent-guides/releasing.md#publish-a-release).
