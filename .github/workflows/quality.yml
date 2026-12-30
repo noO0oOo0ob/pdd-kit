@@ -1,17 +1,12 @@
 name: Quality scenario
 on:
   pull_request:
-    paths:
-      - 'packages/core/src/quality/**'
-      - 'packages/core/src/backends/tla/**'
-      - 'packages/core/src/backends/tool-cli.ts'
-      - 'packages/core/test/quality*.test.ts'
-      - 'examples/quality/**'
-      - 'scripts/quality-demo.ts'
-      - 'scripts/quality-skill.ts'
-      - 'apps/skills/core/pdd-quality/**'
-      - '.github/workflows/quality.yml'
+  push:
+    branches: [main]
   workflow_dispatch:
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -28,12 +23,19 @@ jobs:
           package-manager-cache: false
       - run: javac -version
       - run: npm ci --ignore-scripts --no-audit
+      - run: npm run typecheck
+      - name: Check TLC verdicts and launcher quoting
+        run: |
+          node --import ./packages/core/test/support/hermetic.ts --test \
+            packages/core/test/{tla-output-ablation,tlc-config-rules-regex,tlc-outcome-rules-domain,shell-lines}.test.ts
       - name: Validate standalone skill in an isolated home
         run: |
           export HOME="$(mktemp -d)"
           node scripts/quality-skill.ts install
           q="$HOME/.agents/skills/pdd-quality/quality"
           "$q" --help
+          test "$("$q" root)" = "$PWD"
+          test -s "$HOME/.agents/skills/pdd-quality/SKILL.md"
           (cd "$HOME" && "$q" init Sample.model)
           test -f "$HOME/Sample.model/intent.md"
           node scripts/quality-skill.ts uninstall

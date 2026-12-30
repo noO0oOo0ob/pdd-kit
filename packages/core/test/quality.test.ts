@@ -74,12 +74,17 @@ test("replays one case in two directories, gates only reviewed regressions, supp
   const run = (folder: string, script: string, ...opts: string[]) =>
     cli(...args, "--out", join(dir, folder), ...opts, "--", process.execPath, "-e", script);
   assert.equal((await run("bad-rev", adapter, "--head-rev", "abc")).code, 2);
+  assert.equal((await cli("compare", dir, "--base", base, "--head", base, "--out", join(dir, "same"),
+    "--", process.execPath, "-e", adapter)).code, 2);
   const gated = await run("gated", adapter, "--gate", "R1", "--base-rev", "1".repeat(40), "--head-rev", "2".repeat(40));
   assert.equal(JSON.parse(gated.output).headRev, "2".repeat(40));
   assert.equal(gated.code, 1);
   assert.equal(JSON.parse(gated.output).finding, "regression");
   assert.doesNotMatch(gated.output, /sensitive-log/);
   assert.equal((await run("observe", adapter)).code, 0);
+  assert.equal((await run("observe", adapter)).code, 3);
+  const tamper = `require("node:fs").unlinkSync(process.env.PDD_CASE); ${adapter}`;
+  assert.equal((await run("tamper", tamper)).code, 3);
   assert.equal((await run("error", "process.exit(1)")).code, 3);
   assert.equal((await run("timeout", "setTimeout(()=>{},10000)", "--timeout", "30")).code, 3);
   await writeFile(file, JSON.stringify({ ...report, policy: "probe" }));

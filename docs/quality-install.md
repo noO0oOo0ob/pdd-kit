@@ -15,14 +15,16 @@ javac -version
 
 ## 2. 安装
 
-选择固定位置保存工具仓库。下列命令在空目录环境使用。已有本分支的工作副本可直接进入仓库，执行最后两行。
+选择固定位置保存工具仓库。下列命令在空目录环境使用。已有 main 的工作副本可直接进入仓库，执行最后两行。
 
 ```sh
-git clone --branch feature/ai-quality --single-branch https://github.com/noO0oOo0ob/pdd-kit.git "$HOME/pdd-quality"
-cd "$HOME/pdd-quality"
-npm ci --ignore-scripts --no-audit
+git clone --branch main --single-branch https://github.com/noO0oOo0ob/pdd-kit.git "$HOME/pdd-quality"
+cd "$HOME/pdd-quality" &&
+npm ci --ignore-scripts --no-audit &&
 node scripts/quality-skill.ts install
 ```
+
+独立入口只需 Node 和 JDK 运行验证，无需构建 Rust 模块。请在可信目录安装，使用私有临时目录保存证据。
 
 安装器在本机下载并校验演示依赖，运行真实 TLC、JUnit 及门禁测试，成功后显示 `Ready: $pdd-quality`。安装不会调用模型。源码运行入口使用当前 Node 和 JDK 命令目录，无需全局安装 CLI 或修改 shell 配置。
 
@@ -66,9 +68,11 @@ node scripts/quality-skill.ts install
 回到实际安装所用的工具仓库。若目录不同，请替换首行路径。
 
 ```sh
-cd "$HOME/pdd-quality"
-git pull --ff-only origin feature/ai-quality
-npm ci --ignore-scripts --no-audit
+cd "$HOME/pdd-quality" &&
+git fetch origin main:refs/remotes/origin/main &&
+(git switch main || git switch -c main --no-track origin/main) &&
+git merge --ff-only origin/main &&
+npm ci --ignore-scripts --no-audit &&
 node scripts/quality-skill.ts install
 ```
 
@@ -86,3 +90,10 @@ node scripts/quality-skill.ts uninstall
 - 若出现端口绑定异常，在允许本机回环通信的隔离环境运行 TLC。不要将未完成检查记作通过。
 - 如果清空过 .cache、移动过运行时或升级过 JDK，请重新安装。若工作副本已移动，先核实旧链接归属，避免覆盖其他技能。
 - 在同一机器重复安装会复用工具依赖并重新自检。首次需要公共依赖网络访问。若摘要校验失败，请核实下载来源，不能跳过校验。
+
+
+## 维护 fork
+
+每个 PR 和 main 更新都运行 Quality scenario。它检查 TypeScript、TLC 输出与配置、启动器引号、真实反例、Java 双版本回放和隔离安装。CodeQL 和依赖审查独立运行。修改依赖时如果 GitHub 的依赖图接口返回 403，需单独处理，不能视为通过。
+
+本 fork 在 Actions 设置中停用了上游的 test、tools 和 source install 工作流，保留原始文件。同步上游后核对开关和 Quality scenario 的结果。如需维护全套验证器或发布工具，先在 Actions 重新启用对应工作流。独立安装不覆盖上游原生模块和所有平台。

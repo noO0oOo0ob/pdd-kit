@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, realpath, readdir, writeFile } from "node:fs/promises";
+import { realPathAsStored } from "../workflows/lib/repository-paths.ts";
+import { mkdir, readFile, readdir, writeFile, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { readTlcConfig } from "../backends/tla/config.ts";
@@ -81,9 +82,9 @@ export async function runQuality(name: string | undefined, args: readonly string
     if (name === "init") {
       if (args.length !== 1) throw new Invalid("Expected a new scenario directory");
       const dir = need(args[0], "directory");
-      await mkdir(dir);
+      await mkdir(dir, { mode: 0o700 });
       await mkdir(join(dir, "probes"));
-      await writeFile(join(dir, "intent.md"), intent, { flag: "wx" });
+      await writeFile(join(dir, "intent.md"), intent, { flag: "wx", mode: 0o600 });
       io.out("Created intent.md and probes/. Use the quality skill to model the scenario.\n");
       return 0;
     }
@@ -121,7 +122,8 @@ export async function runQuality(name: string | undefined, args: readonly string
       await mkdir(out, { mode: 0o700 });
       const tools = jar === undefined ? await ensureTlaTools(signal) : { jar: resolve(jar) };
       const run = await runTlc(basename(input), { ...tools, cwd, config, signal, timeoutMs, args: ["-workers", "1"] });
-      const result: TlcOutcome = run.timedOut ? { kind: "unchecked", reasons: ["timeout"] } :
+      const result: TlcOutcome = run.timedOut || run.cut ?
+        { kind: "unchecked", reasons: [run.timedOut ? "timeout" : "incomplete TLC output"] } :
         parseTlcOutput(run.output, { exitCode: run.exitCode, timedOut: run.timedOut, config: text });
       const changed = model !== await fingerprint(cwd, await readFile(config, "utf8"));
       if (changed || signal.aborted) throw new Error("Model changed or interrupted");
@@ -140,9 +142,12 @@ export async function runQuality(name: string | undefined, args: readonly string
     if ((baseRev !== undefined || headRev !== undefined) && (!sha.test(baseRev ?? "") || !sha.test(headRev ?? ""))) {
       throw new Invalid("Supply both full revision hashes");
     }
-    const base = await realpath(need(get("base"), "--base"));
-    const head = await realpath(need(get("head"), "--head"));
-    if (base === head) throw new Invalid("Use distinct implementation directories");
+    const base = realPathAsStored(need(get("base"), "--base"));
+    const head = realPathAsStored(need(get("head"), "--head"));
+    const [left, right] = await Promise.all([stat(base, { bigint: true }), stat(head, { bigint: true })]);
+    if (!left.isDirectory() || !right.isDirectory() || (left.dev === right.dev && left.ino === right.ino)) {
+      throw new Invalid("Use distinct implementation directories");
+    }
     const data = await readFile(join(input, "check.json"), "utf8");
     const report = JSON.parse(data);
     const mode = policy(report?.policy);

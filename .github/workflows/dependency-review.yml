@@ -40,6 +40,8 @@ jobs:
       # changed, the review runs.
       - name: Check whether the change touches a dependency
         id: dependencies
+        env:
+          IS_FORK: ${{ github.event.repository.fork }}
         if: github.event_name == 'pull_request'
         run: |
           set -f
@@ -49,6 +51,30 @@ jobs:
           else
             touched=true
             echo "git couldn't read what the pull request changed, so the review runs."
+          fi
+          # Forks can lack the dependency graph API. For workflow-only changes compare
+          # parsed references, including aliases. Any uncertainty keeps review enabled.
+          if [ "${IS_FORK:-}" = true ] && [ "$touched" = true ] && git diff --quiet HEAD^1 HEAD -- $patterns ':!.github/workflows/*.yml' ':!.github/workflows/*.yaml'; then
+            if ruby -ryaml - <<'RUBY'
+          def dependencies(ref)
+            paths = IO.popen(["git", "ls-tree", "-rz", "--name-only", ref, "--", ".github/workflows"], &:read).split("\0")
+            abort unless $?.success?
+            paths.grep(/\.ya?ml$/).to_h do |path|
+              text = IO.popen(["git", "show", "#{ref}:#{path}"], &:read)
+              abort unless $?.success?
+              jobs = YAML.safe_load(text, aliases: true).fetch("jobs")
+              [path, jobs.transform_values do |job|
+                [job.values_at("uses", "container", "services", "strategy"),
+                 job.fetch("steps", []).filter_map { |step| step["uses"] }]
+              end]
+            end
+          end
+          exit(dependencies("HEAD^1") == dependencies("HEAD"))
+          RUBY
+            then
+              echo "Fork workflow references unchanged. No manifest or lockfile changes."
+              touched=false
+            fi
           fi
           echo "touched=$touched" >> "$GITHUB_OUTPUT"
 

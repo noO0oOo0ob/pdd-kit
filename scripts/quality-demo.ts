@@ -1,12 +1,15 @@
+import { localFolder } from "./quality-folder.ts";
+import { printedTail } from "../packages/core/src/workflows/lib/printed-path.ts";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { tlaToolsPin } from "../packages/core/src/backends/tla/pins.ts";
 import { runProcess } from "../packages/core/src/workflows/lib/processes.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const cache = join(root, ".cache", "quality-demo");
-await mkdir(cache, { recursive: true });
+await localFolder(join(root, ".cache"));
+await localFolder(cache);
 
 async function artifact(name: string, url: string, expected: string) {
   const path = join(cache, name);
@@ -39,6 +42,6 @@ const result = await runProcess([process.execPath, "--import", "./packages/core/
   cwd: root, signal: new AbortController().signal, timeoutMs: 180000,
   env: { ...process.env, PDD_KIT_REAL_QUALITY: "1", TLC_JAR: jar, JUNIT_CP: [junit, matcher].join(delimiter) },
 });
-process.stdout.write(result.stdout);
-process.stderr.write(result.stderr);
-process.exitCode = result.exit_code ?? 1;
+process.stdout.write(printedTail(result.stdout));
+process.stderr.write(printedTail(result.stderr));
+process.exitCode = result.timed_out || result.error || result.left_running ? 1 : result.exit_code ?? 1;
