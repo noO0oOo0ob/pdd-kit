@@ -1,8 +1,11 @@
-import { rm, lstat, mkdir, mkdtemp, readlink, rename, symlink, unlink, writeFile, copyFile } from "node:fs/promises";
+import { containedFolder } from "../packages/core/src/backends/contained-writes.ts";
+import { printedTail } from "../packages/core/src/workflows/lib/printed-path.ts";
+import { lstat, readlink, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { commandProgram } from "../packages/core/src/program-launch.ts";
-import { runProcess, shellQuote } from "../packages/core/src/workflows/lib/processes.ts";
+import { sh } from "../packages/core/src/shell-lines.ts";
+import { runProcess } from "../packages/core/src/workflows/lib/processes.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const cache = join(root, ".cache");
@@ -21,43 +24,49 @@ async function owned() {
 }
 
 async function install() {
-  const existing = await owned();
+  await owned();
   const javac = commandProgram("javac", root);
   if (!javac) throw new Error("Put a JDK on PATH first.");
-  const path = [dirname(process.execPath), dirname(javac)].map(shellQuote).join(":");
-  const cli = shellQuote(join(root, "bin", "pdd-kit.mjs"));
-  const node = shellQuote(process.execPath);
+  const path = [dirname(process.execPath), dirname(javac)].join(":");
+  const cli = join(root, "bin", "pdd-kit.mjs");
+  const node = process.execPath;
   const demo = join(root, "scripts", "quality-demo.ts");
-  const launcher = `#!/bin/sh
+  const launcher = sh`#!/bin/sh
 set -eu
 export PATH=${path}:"$PATH"
 case "\${1-}" in
-  root) printf '%s\\n' ${shellQuote(root)} ;;
-  demo) exec ${node} ${shellQuote(demo)} ;;
+  root) printf '%s\\n' ${root} ;;
+  demo) exec ${node} ${demo} ;;
   check) shift
-    exec ${node} ${cli} tool quality check "$@" --jar ${shellQuote(join(cache, "quality-demo", "tla2tools.jar"))} ;;
+    exec ${node} ${cli} tool quality check "$@" --jar ${join(cache, "quality-demo", "tla2tools.jar")} ;;
   *) exec ${node} ${cli} tool quality "$@" ;;
 esac
-`;
+`.text;
   const run = await runProcess([process.execPath, demo], options);
-  process.stdout.write(run.stdout);
-  process.stderr.write(run.stderr);
+  process.stdout.write(printedTail(run.stdout));
+  process.stderr.write(printedTail(run.stderr));
   if (run.exit_code !== 0 || run.timed_out || run.error || run.left_running) throw new Error("Demo failed. No skill linked.");
-  await mkdir(bundle, { recursive: true, mode: 0o700 });
-  if (!(await lstat(bundle)).isDirectory()) throw new Error("Expected a local bundle directory");
-  const stage = await mkdtemp(join(cache, "quality-install-"));
+  const files = await containedFolder(root);
   try {
-    await copyFile(join(root, "apps/skills/core/pdd-quality/SKILL.md"), join(stage, "SKILL.md"));
-    await writeFile(join(stage, "quality"), launcher, { mode: 0o700, flag: "wx" });
-    const probe = await runProcess([join(stage, "quality"), "--help"], options);
-    if (probe.exit_code !== 0 || !probe.stdout.includes("quality compare")) throw new Error("Launcher failed");
-    for (const file of ["quality", "SKILL.md"]) await rename(join(stage, file), join(bundle, file));
+    const guide = await readFile(join(root, "apps/skills/core/pdd-quality/SKILL.md"));
+    await files.launcher(join(bundle, "quality"), launcher);
+    const probe = await runProcess([join(bundle, "quality"), "--help"], options);
+    if (probe.exit_code !== 0 || !probe.stdout || probe.timed_out || probe.error) throw new Error("Launcher failed");
+    await files.replace(join(bundle, "SKILL.md"), guide);
   } finally {
-    await rm(stage, { recursive: true, force: true });
+    files.close();
   }
-  await mkdir(dirname(skill), { recursive: true });
-  if (!existing) await symlink(bundle, skill);
+  await linkBundle(true);
   console.log("Ready: $pdd-quality");
+}
+
+async function linkBundle(install: boolean) {
+  const home = await containedFolder(homedir());
+  try {
+    await home.bundleLink(skill, bundle, install);
+  } finally {
+    home.close();
+  }
 }
 
 async function main() {
@@ -65,7 +74,7 @@ async function main() {
   if (process.argv.length === 3) {
     if (process.argv[2] === "install") return install();
     if (process.argv[2] === "uninstall") {
-      if (await owned()) await unlink(skill);
+      if (await owned()) await linkBundle(false);
       console.log("Unlinked pdd-quality. The checkout and its cache are unchanged.");
       return;
     }

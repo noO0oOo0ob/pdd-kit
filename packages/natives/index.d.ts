@@ -84,6 +84,9 @@ export interface ContainedBound {
   checked: string
 }
 
+/** Installs or removes a POSIX link to the exact named bundle. Never follows the final entry. */
+export declare function containedBundleLink(folder: number, parts: Array<string>, bundle: string, install: boolean): Promise<void>
+
 /** Lets bound folder `folder` go; a write below it after this fails. */
 export declare function containedClose(folder: number): void
 
@@ -123,6 +126,9 @@ export declare function containedIdentity(folder: number): string
  */
 export declare function containedKind(folder: number, parts: Array<string>): Promise<string>
 
+/** Atomically publishes a private executable on POSIX. */
+export declare function containedLauncher(folder: number, parts: Array<string>, text: string): Promise<void>
+
 /**
  * The entries of the folder `parts` names below bound folder `folder`, read through the same handles a write walks and
  * sorted by name, or nothing when it, or a folder on the way, isn't there or is a file. A link on the way, or at the
@@ -131,6 +137,9 @@ export declare function containedKind(folder: number, parts: Array<string>): Pro
  * one ending in a dot or a space), is left out, so every name listed can be removed by that name.
  */
 export declare function containedList(folder: number, parts: Array<string>): Promise<Array<ContainedEntry> | null>
+
+/** Creates one new directory, refusing any existing entry. */
+export declare function containedNewFolder(folder: number, parts: Array<string>): Promise<void>
 
 /**
  * Binds the folder at `from`, following a link the person made to it, if any, this once, and returns the number the

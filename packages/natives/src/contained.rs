@@ -395,6 +395,10 @@ pub(crate) mod nt {
         Ok((info.NumberOfLinks, info.DeletePending != 0))
     }
 
+    pub(super) fn new_folder(parent: &Dir, name: &Path) -> io::Result<()> {
+        open_child(parent, name, FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES, SHARE_HELD, FILE_CREATE, FILE_DIRECTORY_FILE, 0).map(drop)
+    }
+
     /// Opens the folder `name` in `parent`, made first when `create` and nothing is there, to walk through or list, and
     /// held without delete sharing, so it can't be renamed or removed while it's open. A link, or anything but a folder,
     /// at the name fails to open.
@@ -897,6 +901,66 @@ pub fn contained_close(folder: u32) {
     BOUND.lock().unwrap_or_else(PoisonError::into_inner).remove(&folder);
 }
 
+/// Creates one new directory, refusing any existing entry.
+#[napi(js_name = "containedNewFolder", ts_return_type = "Promise<void>")]
+pub fn contained_new_folder(folder: u32, parts: Vec<String>) -> AsyncTask<OffThread<()>> {
+    OffThread::task(move || {
+        let (root, path) = bound(folder)?;
+        let (walk, name, target) = walk_to(&root, &path, &parts, false)?;
+        #[cfg(unix)]
+        let made = {
+            use cap_std::fs::{DirBuilder, DirBuilderExt};
+            walk.last().create_dir_with(name, DirBuilder::new().mode(0o700))
+        };
+        #[cfg(windows)]
+        let made = names::new_folder(walk.last(), name);
+        made.map_err(|error| failure(&target, error))
+    })
+}
+
+/// Installs or removes a POSIX link to the exact named bundle. Never follows the final entry.
+#[napi(js_name = "containedBundleLink", ts_return_type = "Promise<void>")]
+pub fn contained_bundle_link(folder: u32, parts: Vec<String>, bundle: String, install: bool) -> AsyncTask<OffThread<()>> {
+    OffThread::task(move || {
+        let (root, path) = bound(folder)?;
+        let (walk, name, target) = walk_to(&root, &path, &parts, install)?;
+        #[cfg(unix)]
+        {
+            let parent = walk.last();
+            match parent.read_link_contents(name) {
+                Ok(found) if found == Path::new(&bundle) => {
+                    if install { Ok(()) } else { parent.remove_file(name).map_err(|error| failure(&target, error)) }
+                }
+                Err(error) if install && error.kind() == io::ErrorKind::NotFound => {
+                    parent.symlink_contents(&bundle, name).map_err(|error| failure(&target, error))
+                }
+                _ => Err(Error::from_reason("Another entry exists or the link cannot be read")),
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = (walk, name, target, bundle);
+            Err(Error::from_reason("Bundle links require POSIX"))
+        }
+    })
+}
+
+/// Atomically publishes a private executable on POSIX.
+#[napi(js_name = "containedLauncher", ts_return_type = "Promise<void>")]
+pub fn contained_launcher(folder: u32, parts: Vec<String>, text: String) -> AsyncTask<OffThread<()>> {
+    OffThread::task(move || {
+        let (root, path) = bound(folder)?;
+        let (walk, file, target) = walk_to(&root, &path, &parts, true)?;
+        #[cfg(unix)]
+        { staged::publish(walk.last(), file, &target, text.as_bytes(), true) }
+        #[cfg(windows)]
+        {
+            let _ = (walk, file, target, text);
+            Err(Error::from_reason("Launchers require POSIX"))
+        }
+    })
+}
+
 /// Creates the file `parts` names below bound folder `folder`, with every missing folder on the way, and writes `text`
 /// to it, unless something is already there under its name, even a link: false then. A folder on the way that is a link
 /// is refused.
@@ -1077,6 +1141,10 @@ mod staged {
     use super::{create_beside, failure, not_replaceable, reaches, Kind, NOT_WRITTEN};
 
     pub(super) fn replace(folder: &Dir, file: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
+        publish(folder, file, target, bytes, false)
+    }
+
+    pub(super) fn publish(folder: &Dir, file: &Path, target: &Path, bytes: &[u8], executable: bool) -> Result<()> {
         let replaced = match folder.symlink_metadata(file) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(failure(target, error)),
@@ -1114,7 +1182,7 @@ mod staged {
         }
         let moved = keep_private(&opened).and_then(|()| {
             let staging = Dir::from_std_file(opened.into_std());
-            let moved = stage_and_move(&staging, folder, file, replaced.as_ref(), bytes);
+            let moved = stage_and_move(&staging, folder, file, replaced.as_ref(), bytes, executable);
             if moved.is_err() {
                 let _ = staging.remove_file(file);
             }
@@ -1136,11 +1204,13 @@ mod staged {
 
     /// Writes `bytes` to `file` in `staging`, with the access that `replaced`, the regular file it replaces in `folder` as
     /// the caller found it, gives, syncs it, and moves it there.
-    fn stage_and_move(staging: &Dir, folder: &Dir, file: &Path, replaced: Option<&Metadata>, bytes: &[u8]) -> io::Result<()> {
+    fn stage_and_move(staging: &Dir, folder: &Dir, file: &Path, replaced: Option<&Metadata>, bytes: &[u8], executable: bool) -> io::Result<()> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true).follow(FollowSymlinks::No);
         let mut staged = staging.open_with(file, &options)?;
-        if let Some(replaced) = replaced {
+        if executable {
+            staged.set_permissions(Permissions::from_mode(0o700))?;
+        } else if let Some(replaced) = replaced {
             keep_access(folder, file, replaced, &staged)?;
         }
         staged.write_all(bytes)?;

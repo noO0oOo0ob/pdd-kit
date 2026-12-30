@@ -4,13 +4,15 @@
 
 ## 1. 准备环境
 
-准备 Git、Node 24、npm 和 JDK 17 或更高版本。确认以下命令均可用。若使用 nvm，可先执行 `nvm install 24` 和 `nvm use 24`。
+准备 Git、Node 24、npm、Rust（含 Cargo）、C 编译器和 JDK 17 或更高版本。确认以下命令均可用。若使用 nvm，可先执行 `nvm install 24` 和 `nvm use 24`。
 
 ```sh
 node -v
 npm -v
 java -version
 javac -version
+cargo --version
+cc --version
 ```
 
 ## 2. 安装
@@ -18,9 +20,10 @@ javac -version
 选择固定位置保存工具仓库。下列命令在空目录环境使用。已有本分支的工作副本可直接进入仓库，执行最后两行。
 
 ```sh
-git clone --branch feature/ai-quality --single-branch https://github.com/noO0oOo0ob/pdd-kit.git "$HOME/pdd-quality"
+git clone --branch main --single-branch https://github.com/noO0oOo0ob/pdd-kit.git "$HOME/pdd-quality"
 cd "$HOME/pdd-quality"
 npm ci --ignore-scripts --no-audit
+npm run build:native
 node scripts/quality-skill.ts install
 ```
 
@@ -67,8 +70,11 @@ node scripts/quality-skill.ts install
 
 ```sh
 cd "$HOME/pdd-quality"
-git pull --ff-only origin feature/ai-quality
+git fetch origin main:refs/remotes/origin/main &&
+(git switch main || git switch -c main --no-track origin/main) &&
+git merge --ff-only origin/main
 npm ci --ignore-scripts --no-audit
+npm run build:native
 node scripts/quality-skill.ts install
 ```
 

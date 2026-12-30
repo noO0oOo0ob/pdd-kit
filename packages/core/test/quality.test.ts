@@ -1,9 +1,10 @@
 import { temporary } from "./support/hermetic.ts";
 import "./support/setup.ts";
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile, stat, readlink } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import { containedFolder } from "../src/backends/contained-writes.ts";
 import { runTool } from "../src/backends/tool-cli.ts";
 import { checkExit } from "../src/quality/cli.ts";
 import { classify, observation } from "../src/quality/replay.ts";
@@ -86,4 +87,27 @@ test("replays one case in two directories, gates only reviewed regressions, supp
   assert.equal((await run("bad", adapter, "--gate", "R1")).code, 2);
   await writeFile(file, JSON.stringify({ ...report, result: { ...report.result, steps: [{}] } }));
   assert.equal((await run("malformed", adapter)).code, 2);
+});
+
+test("private launcher and link refuse conflicting targets", { skip: process.platform === "win32" }, async () => {
+  const root = temporary();
+  const files = await containedFolder(root);
+  const bundle = join(root, "a bundle");
+  const link = join(root, "skills", "example");
+  const launcher = join(bundle, "run");
+  try {
+    await files.newFolder(bundle);
+    await assert.rejects(files.newFolder(bundle));
+    await files.launcher(launcher, "#!/bin/sh\nexit 0\n");
+    assert.equal((await stat(launcher)).mode & 0o777, 0o700);
+    await files.bundleLink(link, bundle, true);
+    await files.bundleLink(link, bundle, true);
+    await assert.rejects(files.bundleLink(link, root, false));
+    await assert.rejects(files.launcher(join(link, "run"), "bad"));
+    assert.equal(await readlink(link), bundle);
+    await files.bundleLink(link, bundle, false);
+    assert.equal(await readFile(launcher, "utf8"), "#!/bin/sh\nexit 0\n");
+  } finally {
+    files.close();
+  }
 });

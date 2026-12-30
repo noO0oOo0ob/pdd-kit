@@ -288,7 +288,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 100 --json tagName --jq '[.[].tagName | select(startswith("tools-") | not)][0] // empty')"
+          # The installer verifies the publisher's provenance, including on forks.
+          tag="$(gh release list -R githubnext/pdd-kit --exclude-drafts --limit 100 --json tagName --jq '[.[].tagName | select(startswith("tools-") | not)][0] // empty')"
           # Older releases have a leading v. Keep the published tag verbatim for the download and attestation.
           TAG="$tag" node --input-type=module -e '
             import { isReleaseTag } from "./packages/core/src/release-rules.ts";
@@ -322,7 +323,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.newest.outputs.tag }}
           PLATFORM: ${{ steps.newest.outputs.platform }}
-        run: gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/release-files" -p SHA256SUMS -p "pdd-kit-*-$PLATFORM.*" -p "pdd-kit-${TAG#v}-provenance.sigstore.json"
+        run: gh release download "$TAG" -R githubnext/pdd-kit -D "$RUNNER_TEMP/release-files" -p SHA256SUMS -p "pdd-kit-*-$PLATFORM.*" -p "pdd-kit-${TAG#v}-provenance.sigstore.json"
 
       - &newest-release-save
         name: Keep the newest release's files for this machine

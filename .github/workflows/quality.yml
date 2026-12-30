@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'packages/core/src/quality/**'
+      - 'packages/core/src/readers/quality.ts'
+      - 'packages/core/src/backends/contained-writes.ts'
+      - 'packages/natives/src/contained.rs'
       - 'packages/core/src/backends/tla/**'
       - 'packages/core/src/backends/tool-cli.ts'
       - 'packages/core/test/quality*.test.ts'
@@ -28,6 +31,7 @@ jobs:
           package-manager-cache: false
       - run: javac -version
       - run: npm ci --ignore-scripts --no-audit
+      - run: npm run build:native
       - name: Validate standalone skill in an isolated home
         run: |
           export HOME="$(mktemp -d)"

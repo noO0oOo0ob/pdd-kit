@@ -1,12 +1,14 @@
+import { containedFolder } from "../packages/core/src/backends/contained-writes.ts";
+import { printedTail } from "../packages/core/src/workflows/lib/printed-path.ts";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { tlaToolsPin } from "../packages/core/src/backends/tla/pins.ts";
 import { runProcess } from "../packages/core/src/workflows/lib/processes.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const cache = join(root, ".cache", "quality-demo");
-await mkdir(cache, { recursive: true });
+
 
 async function artifact(name: string, url: string, expected: string) {
   const path = join(cache, name);
@@ -19,7 +21,12 @@ async function artifact(name: string, url: string, expected: string) {
     if (!response.ok) throw new Error(`Cannot fetch ${name} from ${new URL(url).host} (HTTP ${response.status})`);
     bytes = new Uint8Array(await response.arrayBuffer());
     verify();
-    await writeFile(path, bytes, { flag: "wx" });
+    const files = await containedFolder(root);
+    try {
+      await files.replace(path, Buffer.from(bytes));
+    } finally {
+      files.close();
+    }
   }
   function verify() {
     if (createHash("sha256").update(bytes).digest("hex") !== expected) throw new Error("Unexpected digest for " + name);
@@ -39,6 +46,6 @@ const result = await runProcess([process.execPath, "--import", "./packages/core/
   cwd: root, signal: new AbortController().signal, timeoutMs: 180000,
   env: { ...process.env, PDD_KIT_REAL_QUALITY: "1", TLC_JAR: jar, JUNIT_CP: [junit, matcher].join(delimiter) },
 });
-process.stdout.write(result.stdout);
-process.stderr.write(result.stderr);
+process.stdout.write(printedTail(result.stdout));
+process.stderr.write(printedTail(result.stderr));
 process.exitCode = result.exit_code ?? 1;
