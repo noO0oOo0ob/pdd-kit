@@ -384,6 +384,7 @@ export function toolUsage(backends: readonly ProofBackend[] = registry, singleBa
     { term: "lean install", description: nativeLeanHelp.summary },
     { term: "plan check <plan.md>…", description: planCheckHelp.summary },
     { term: "env [--shell sh|powershell]", description: envHelp.summary },
+    { term: "quality {init|check|compare}", description: "Checks a scenario and compares a replay on two implementations." },
     { term: "progress {record|plans|show|watch|status-line|hook}", description: progressSummary },
   ];
 
@@ -424,6 +425,7 @@ const asksForHelp = (arg: string | undefined) => arg === "-h" || arg === "--help
  * usage instead of running anything. What it printed is for the reader to judge.
  */
 export async function runTool(backendId: string | undefined, name: string | undefined, args: readonly string[], io: Io, signal = new AbortController().signal, backends: readonly ProofBackend[] = registry): Promise<number> {
+  if (backendId === "quality") return await (await import("../quality/cli.ts")).runQuality(name, args, io, signal);
   if (backendId === "progress") return await runProgress(name, args, io, backendTitles(backends), signal);
   if (backendId === "lean") {
     if (name === undefined || asksForHelp(name) || args.some(asksForHelp)) {
@@ -479,7 +481,7 @@ export async function runTool(backendId: string | undefined, name: string | unde
       io.err(`pdd-kit tool has no option ${backendId}. Run pdd-kit tool --help for its commands and backends.\n`);
       return 2;
     case "unknown-backend":
-      io.err(`pdd-kit tool has no backend or command "${backendId}". Its backends are ${backends.map(entry => entry.id).join(", ")}, and its commands are backend, lean install, plan check, env and progress. Run pdd-kit tool --help for what each does.\n`);
+      io.err(`pdd-kit tool has no backend or command "${backendId}". Its backends are ${backends.map(entry => entry.id).join(", ")}, and its commands are backend, lean install, plan check, env, quality and progress. Run pdd-kit tool --help for what each does.\n`);
       return 2;
     case "backend-tools":
       io.out(toolUsage([backend!], true));
