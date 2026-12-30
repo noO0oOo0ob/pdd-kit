@@ -1,6 +1,6 @@
-import { containedFolder } from "../packages/core/src/backends/contained-writes.ts";
+import { localFolder } from "./quality-folder.ts";
 import { printedTail } from "../packages/core/src/workflows/lib/printed-path.ts";
-import { lstat, readlink, readFile } from "node:fs/promises";
+import { rm, lstat, mkdtemp, readlink, rename, symlink, unlink, writeFile, copyFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { commandProgram } from "../packages/core/src/program-launch.ts";
@@ -24,7 +24,8 @@ async function owned() {
 }
 
 async function install() {
-  await owned();
+  const existing = await owned();
+  await localFolder(cache);
   const javac = commandProgram("javac", root);
   if (!javac) throw new Error("Put a JDK on PATH first.");
   const path = [dirname(process.execPath), dirname(javac)].join(":");
@@ -46,27 +47,21 @@ esac
   process.stdout.write(printedTail(run.stdout));
   process.stderr.write(printedTail(run.stderr));
   if (run.exit_code !== 0 || run.timed_out || run.error || run.left_running) throw new Error("Demo failed. No skill linked.");
-  const files = await containedFolder(root);
+  await localFolder(bundle);
+  const stage = await mkdtemp(join(cache, "quality-install-"));
   try {
-    const guide = await readFile(join(root, "apps/skills/core/pdd-quality/SKILL.md"));
-    await files.launcher(join(bundle, "quality"), launcher);
-    const probe = await runProcess([join(bundle, "quality"), "--help"], options);
-    if (probe.exit_code !== 0 || !probe.stdout || probe.timed_out || probe.error) throw new Error("Launcher failed");
-    await files.replace(join(bundle, "SKILL.md"), guide);
+    await copyFile(join(root, "apps/skills/core/pdd-quality/SKILL.md"), join(stage, "SKILL.md"));
+    await writeFile(join(stage, "quality"), launcher, { mode: 0o700, flag: "wx" });
+    const probe = await runProcess([join(stage, "quality"), "--help"], options);
+    if (probe.exit_code !== 0 || probe.timed_out || probe.error || !probe.stdout.includes("quality compare")) throw new Error("Launcher failed");
+    for (const file of ["quality", "SKILL.md"]) await rename(join(stage, file), join(bundle, file));
   } finally {
-    files.close();
+    await rm(stage, { recursive: true, force: true });
   }
-  await linkBundle(true);
+  await localFolder(join(homedir(), ".agents"));
+  await localFolder(dirname(skill));
+  if (!existing) await symlink(bundle, skill);
   console.log("Ready: $pdd-quality");
-}
-
-async function linkBundle(install: boolean) {
-  const home = await containedFolder(homedir());
-  try {
-    await home.bundleLink(skill, bundle, install);
-  } finally {
-    home.close();
-  }
 }
 
 async function main() {
@@ -74,7 +69,7 @@ async function main() {
   if (process.argv.length === 3) {
     if (process.argv[2] === "install") return install();
     if (process.argv[2] === "uninstall") {
-      if (await owned()) await linkBundle(false);
+      if (await owned()) await unlink(skill);
       console.log("Unlinked pdd-quality. The checkout and its cache are unchanged.");
       return;
     }

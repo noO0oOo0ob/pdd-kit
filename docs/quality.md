@@ -4,11 +4,10 @@
 
 ## 从一个故意写错的编辑器开始
 
-在本分支根目录使用 Node 24、Rust、C 编译器和带有 java、javac 的 JDK 17 或更高版本。
+在本分支根目录使用 Node 24 和带有 java、javac 的 JDK 17 或更高版本。
 
 ```sh
 npm ci --ignore-scripts --no-audit
-npm run build:native
 node scripts/quality-demo.ts
 ```
 

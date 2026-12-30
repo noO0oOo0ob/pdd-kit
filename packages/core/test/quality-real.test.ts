@@ -32,6 +32,7 @@ test("real TLC witness, JUnit replay, reversed revisions and standalone regressi
   assert.equal(JSON.parse(await invoke([...candidate, "--policy", "probe", "--timeout", "1", "--out", "partial"], 3)).result, "unchecked");
   const witness = JSON.parse(await readFile(join(tmp, "fixed", "check.json"), "utf8"));
   assert.match(witness.result.violation, /NoStaleRedo/);
+  assert.equal(witness.result.steps[0].variables.event, '"init"');
   const adapter = join(example, "replay.ts");
   const base = join(example, "base");
   const head = join(example, "head");
@@ -42,6 +43,10 @@ test("real TLC witness, JUnit replay, reversed revisions and standalone regressi
   const failure = await compare("fixed", base, head, "regression", 1);
   assert.equal(failure.finding, "regression");
   assert.equal(failure.blocked, true);
+  assert.equal(failure.before.observation, "holds");
+  assert.equal(failure.after.observation, "violated");
+  assert.deepEqual(JSON.parse(await readFile(join(tmp, "regression", "case.json"), "utf8")), witness);
+  assert.deepEqual(JSON.parse(await readFile(join(tmp, "regression", "comparison.json"), "utf8")), failure);
   assert.equal((await compare("fixed", head, base, "repair", 0)).finding, "fixed");
   assert.match(await invoke([adapter], 0, base), /OK \(1 test\)/);
   await invoke([adapter], 1, head);

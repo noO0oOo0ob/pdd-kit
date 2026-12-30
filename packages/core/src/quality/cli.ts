@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { containedWrites, type ContainedWrites } from "../backends/contained-writes.ts";
 import { realPathAsStored } from "../workflows/lib/repository-paths.ts";
-import { readFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { readTlcConfig } from "../backends/tla/config.ts";
@@ -43,11 +42,8 @@ const intent = `# Scenario
 - Record risk ID, owner, rationale, scope and review trigger.
 `;
 const digest = (data: string) => createHash("sha256").update(data).digest("hex");
-async function create(files: ContainedWrites, file: string, text: string) {
-  if (!await files.writeNew(file, text)) throw new Error("Output already exists");
-}
-const save = (files: ContainedWrites, file: string, data: unknown) =>
-  create(files, file, JSON.stringify(data, null, 2) + "\n");
+const save = (file: string, data: unknown) =>
+  writeFile(file, JSON.stringify(data, null, 2) + "\n", { flag: "wx", mode: 0o600 });
 
 class Invalid extends Error {}
 function need(value: string | undefined, field: string): string {
@@ -80,17 +76,15 @@ export async function runQuality(name: string | undefined, args: readonly string
     io.out(help);
     return 0;
   }
-  let files: ContainedWrites | undefined;
   try {
     const split = args.indexOf("--");
     const command = split < 0 ? [] : args.slice(split + 1);
     if (name === "init") {
       if (args.length !== 1) throw new Invalid("Expected a new scenario directory");
       const dir = need(args[0], "directory");
-      files = await containedWrites(dir);
-      await files.newFolder(dir);
-      await files.newFolder(join(dir, "probes"));
-      await create(files, join(dir, "intent.md"), intent);
+      await mkdir(dir, { mode: 0o700 });
+      await mkdir(join(dir, "probes"));
+      await writeFile(join(dir, "intent.md"), intent, { flag: "wx", mode: 0o600 });
       io.out("Created intent.md and probes/. Use the quality skill to model the scenario.\n");
       return 0;
     }
@@ -125,17 +119,17 @@ export async function runQuality(name: string | undefined, args: readonly string
       if (jar !== undefined && createHash("sha256").update(await readFile(jar)).digest("hex") !== tlaToolsPin.sha256) {
         throw new Invalid("TLC jar does not match the pinned digest");
       }
-      files = await containedWrites(out);
-      await files.newFolder(out);
+      await mkdir(out, { mode: 0o700 });
       const tools = jar === undefined ? await ensureTlaTools(signal) : { jar: resolve(jar) };
       const run = await runTlc(basename(input), { ...tools, cwd, config, signal, timeoutMs, args: ["-workers", "1"] });
-      const result: TlcOutcome = run.timedOut ? { kind: "unchecked", reasons: ["timeout"] } :
+      const result: TlcOutcome = run.timedOut || run.cut ?
+        { kind: "unchecked", reasons: [run.timedOut ? "timeout" : "incomplete TLC output"] } :
         parseTlcOutput(run.output, { exitCode: run.exitCode, timedOut: run.timedOut, config: text });
       const changed = model !== await fingerprint(cwd, await readFile(config, "utf8"));
       if (changed || signal.aborted) throw new Error("Model changed or interrupted");
       const report = { version: 1, model, module: basename(input), property, policy: mode, decision,
         tlc: tlaToolsPin.version, timeoutMs, result };
-      await save(files, join(out, "check.json"), report);
+      await save(join(out, "check.json"), report);
       io.out(JSON.stringify({ policy: mode, property, result: result.kind, model }) + "\n");
       return checkExit(mode, result);
     }
@@ -150,7 +144,10 @@ export async function runQuality(name: string | undefined, args: readonly string
     }
     const base = realPathAsStored(need(get("base"), "--base"));
     const head = realPathAsStored(need(get("head"), "--head"));
-    if (base === head) throw new Invalid("Use distinct implementation directories");
+    const [left, right] = await Promise.all([stat(base, { bigint: true }), stat(head, { bigint: true })]);
+    if (!left.isDirectory() || !right.isDirectory() || (left.dev === right.dev && left.ino === right.ino)) {
+      throw new Invalid("Use distinct implementation directories");
+    }
     const data = await readFile(join(input, "check.json"), "utf8");
     const report = JSON.parse(data);
     const mode = policy(report?.policy);
@@ -161,14 +158,12 @@ export async function runQuality(name: string | undefined, args: readonly string
         typeof report.property !== "string" || !report.property ||
         !/^[a-f0-9]{64}$/.test(report.model)) throw new Invalid("Expected a quality counterexample with states");
     if (gate && mode !== "fixed") throw new Invalid("A probe or accepted risk cannot gate");
-    files = await containedWrites(out);
-    await files.newFolder(out);
+    await mkdir(out, { mode: 0o700 });
     const file = join(out, "case.json");
-    await create(files, file, data);
-    const evidence = files;
+    await writeFile(file, data, { flag: "wx", mode: 0o400 });
     const observe = async (cwd: string) => {
       const result = await replay(cwd, command, file, timeoutMs, signal);
-      if (signal.aborted || (await evidence.read(file))?.text !== data) throw new Error("Replay input changed or interrupted");
+      if (signal.aborted || await readFile(file, "utf8") !== data) throw new Error("Replay input changed or interrupted");
       return result;
     };
     const before = await observe(base);
@@ -179,7 +174,7 @@ export async function runQuality(name: string | undefined, args: readonly string
       version: 1, caseHash: digest(data), model: report.model, policy: mode, property: report.property,
       baseRev, headRev, gate, before, after, finding, blocked,
     };
-    await save(files, join(out, "comparison.json"), summary);
+    await save(join(out, "comparison.json"), summary);
     io.out(JSON.stringify(summary) + "\n");
     return finding === "inconclusive" ? 3 : blocked ? 1 : 0;
   } catch (error) {
@@ -195,7 +190,5 @@ export async function runQuality(name: string | undefined, args: readonly string
     io.err("Quality run incomplete. Check input files, a fresh output directory and tool installation" +
       (code && /^[A-Z_]+$/.test(code) ? " (" + code + ")" : "") + ".\n");
     return 3;
-  } finally {
-    files?.close();
   }
 }

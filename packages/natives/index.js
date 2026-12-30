@@ -834,16 +834,13 @@ if (
   }
 }
 
-const { astGrep, containedBundleLink, containedClose, containedEdit, containedIdentity, containedKind, containedLauncher, containedList, containedNewFolder, containedOpen, containedRead, containedRemove, containedReplace, containedWriteNew, installJobActive, installJobAssign, installJobClose, installJobFind, installJobOpen, installJobTerminate, installLockTry, installSession, installSessionLive, processJobActive, processJobClose, processJobEnd, processJobStart } = nativeBinding
+const { astGrep, containedClose, containedEdit, containedIdentity, containedKind, containedList, containedOpen, containedRead, containedRemove, containedReplace, containedWriteNew, installJobActive, installJobAssign, installJobClose, installJobFind, installJobOpen, installJobTerminate, installLockTry, installSession, installSessionLive, processJobActive, processJobClose, processJobEnd, processJobStart } = nativeBinding
 export { astGrep }
-export { containedBundleLink }
 export { containedClose }
 export { containedEdit }
 export { containedIdentity }
 export { containedKind }
-export { containedLauncher }
 export { containedList }
-export { containedNewFolder }
 export { containedOpen }
 export { containedRead }
 export { containedRemove }

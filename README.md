@@ -2,11 +2,10 @@
 
 **[安装并使用 $pdd-quality](docs/quality-install.md)** · [独立验证与 Java 回放指南](docs/quality.md) · [文本编辑器示例](examples/quality/Editor.model/intent.md)
 
-在本分支根目录使用 Node 24、Rust、C 编译器和 JDK 17，执行以下命令可复现一次模型发现、双版本 JUnit 验证和固定回归。
+在本分支根目录使用 Node 24 和 JDK 17，执行以下命令可复现一次模型发现、双版本 JUnit 验证和固定回归。
 
 ```sh
 npm ci --ignore-scripts --no-audit
-npm run build:native
 node scripts/quality-demo.ts
 ```
 

@@ -39,8 +39,6 @@ export type ProcessOptions = {
   signal: AbortSignal;
   input?: string;
   env?: NodeJS.ProcessEnv;
-  /** Pass a protected value only at the spawn boundary. */
-  secretEnv?: { name: string; value: import("../../secret.mjs").Secret };
   /** At most this many bytes of stdout are kept; the rest is read and dropped. Default 64 MiB. */
   maxStdoutBytes?: number;
   /** At most this many characters of stderr are kept (the last part); the rest is dropped. Default 8,000. */
@@ -119,10 +117,7 @@ function started(file: ResolvedProgram, args: readonly string[], options: Proces
   return new Promise((resolve, reject) => {
     const child = spawnProgram(file, args, {
       cwd: options.cwd,
-      env: {
-        ...options.env ?? process.env,
-        ...options.secretEnv?.value.envFor(options.secretEnv.name),
-      },
+      env: options.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe", ...options.inherit ?? []],
       detached: ownGroup,
       windowsHide: true,

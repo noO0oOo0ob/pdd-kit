@@ -1,10 +1,9 @@
 import { temporary } from "./support/hermetic.ts";
 import "./support/setup.ts";
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile, open, readlink } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { containedFolder } from "../src/backends/contained-writes.ts";
 import { runTool } from "../src/backends/tool-cli.ts";
 import { checkExit } from "../src/quality/cli.ts";
 import { classify, observation } from "../src/quality/replay.ts";
@@ -75,44 +74,21 @@ test("replays one case in two directories, gates only reviewed regressions, supp
   const run = (folder: string, script: string, ...opts: string[]) =>
     cli(...args, "--out", join(dir, folder), ...opts, "--", process.execPath, "-e", script);
   assert.equal((await run("bad-rev", adapter, "--head-rev", "abc")).code, 2);
+  assert.equal((await cli("compare", dir, "--base", base, "--head", base, "--out", join(dir, "same"),
+    "--", process.execPath, "-e", adapter)).code, 2);
   const gated = await run("gated", adapter, "--gate", "R1", "--base-rev", "1".repeat(40), "--head-rev", "2".repeat(40));
   assert.equal(JSON.parse(gated.output).headRev, "2".repeat(40));
   assert.equal(gated.code, 1);
   assert.equal(JSON.parse(gated.output).finding, "regression");
   assert.doesNotMatch(gated.output, /sensitive-log/);
   assert.equal((await run("observe", adapter)).code, 0);
+  assert.equal((await run("observe", adapter)).code, 3);
+  const tamper = `require("node:fs").unlinkSync(process.env.PDD_CASE); ${adapter}`;
+  assert.equal((await run("tamper", tamper)).code, 3);
   assert.equal((await run("error", "process.exit(1)")).code, 3);
   assert.equal((await run("timeout", "setTimeout(()=>{},10000)", "--timeout", "30")).code, 3);
   await writeFile(file, JSON.stringify({ ...report, policy: "probe" }));
   assert.equal((await run("bad", adapter, "--gate", "R1")).code, 2);
   await writeFile(file, JSON.stringify({ ...report, result: { ...report.result, steps: [{}] } }));
   assert.equal((await run("malformed", adapter)).code, 2);
-});
-
-test("private launcher and link refuse conflicting targets", { skip: process.platform === "win32" }, async () => {
-  const root = temporary();
-  const files = await containedFolder(root);
-  const bundle = join(root, "a bundle");
-  const link = join(root, "skills", "example");
-  const launcher = join(bundle, "run");
-  try {
-    await files.newFolder(bundle);
-    await assert.rejects(files.newFolder(bundle));
-    await files.launcher(launcher, "#!/bin/sh\nexit 0\n");
-    await files.bundleLink(link, bundle, true);
-    await files.bundleLink(link, bundle, true);
-    await assert.rejects(files.bundleLink(link, root, false));
-    await assert.rejects(files.launcher(join(link, "run"), "bad"));
-    assert.equal(await readlink(link), bundle);
-    await files.bundleLink(link, bundle, false);
-    const script = await open(launcher, "r");
-    try {
-      assert.equal((await script.stat()).mode & 0o777, 0o700);
-      assert.equal(await script.readFile("utf8"), "#!/bin/sh\nexit 0\n");
-    } finally {
-      await script.close();
-    }
-  } finally {
-    files.close();
-  }
 });

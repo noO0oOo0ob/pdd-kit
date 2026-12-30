@@ -8,10 +8,6 @@ import { printedPath } from "../workflows/lib/printed-path.ts";
 
 /** Writes for the files pdd-kit makes, edits or removes in one folder the user named, and the lookups that decide them. */
 export type ContainedWrites = {
-  /** Create a directory exclusively. The parent must exist. */
-  newFolder(path: string): Promise<void>;
-  bundleLink(path: string, bundle: string, install: boolean): Promise<void>;
-  launcher(path: string, text: string): Promise<void>;
   /** Creates `path` with `text`, with any missing folder on the way, unless something is already there, even a link: false then. */
   writeNew(path: string, text: string): Promise<boolean>;
   /**
@@ -150,9 +146,6 @@ async function bound(top: () => Promise<FoundFolder>): Promise<ContainedWrites> 
     isRecord(value) && typeof value.folder === "number" && value.checked === identity).folder;
   const parts = (path: string) => relative(from, resolve(path)).split(sep).filter(Boolean);
   return {
-    newFolder: async path => native.containedNewFolder(folder, parts(path)),
-    bundleLink: async (path, bundle, install) => native.containedBundleLink(folder, parts(path), bundle, install),
-    launcher: async (path, text) => native.containedLauncher(folder, parts(path), text),
     writeNew: async (path, text) => native.containedWriteNew(folder, parts(path), text),
     edit: async (path, edit) => {
       const done = native.containedEdit(folder, parts(path), text => edit(text) ?? null);

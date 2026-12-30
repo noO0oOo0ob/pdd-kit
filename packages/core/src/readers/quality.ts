@@ -1,5 +1,6 @@
 import type { ProcessResult } from "../workflows/lib/processes.ts";
-import type { Observation } from "../quality/replay.ts";
+
+export type Observation = "holds" | "violated" | "unknown";
 
 // A process failure may be a compiler error, a broken fixture or an abort.
 // Require a single explicit observation from this invocation after a clean exit.
