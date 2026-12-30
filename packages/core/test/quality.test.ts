@@ -1,7 +1,7 @@
 import { temporary } from "./support/hermetic.ts";
 import "./support/setup.ts";
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile, stat, readlink } from "node:fs/promises";
+import { mkdir, readFile, writeFile, open, readlink } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { containedFolder } from "../src/backends/contained-writes.ts";
@@ -99,14 +99,19 @@ test("private launcher and link refuse conflicting targets", { skip: process.pla
     await files.newFolder(bundle);
     await assert.rejects(files.newFolder(bundle));
     await files.launcher(launcher, "#!/bin/sh\nexit 0\n");
-    assert.equal((await stat(launcher)).mode & 0o777, 0o700);
     await files.bundleLink(link, bundle, true);
     await files.bundleLink(link, bundle, true);
     await assert.rejects(files.bundleLink(link, root, false));
     await assert.rejects(files.launcher(join(link, "run"), "bad"));
     assert.equal(await readlink(link), bundle);
     await files.bundleLink(link, bundle, false);
-    assert.equal(await readFile(launcher, "utf8"), "#!/bin/sh\nexit 0\n");
+    const script = await open(launcher, "r");
+    try {
+      assert.equal((await script.stat()).mode & 0o777, 0o700);
+      assert.equal(await script.readFile("utf8"), "#!/bin/sh\nexit 0\n");
+    } finally {
+      await script.close();
+    }
   } finally {
     files.close();
   }
